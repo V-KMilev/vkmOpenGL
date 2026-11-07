@@ -1,0 +1,133 @@
+# How vkmOpenGL works
+
+This page explains what each part of the library does behind its headers, and why it does it that way. It also has the one list of what the library remembers between calls. The [README](../README.md) says what the parts are for, and the headers say how to call them. Read a section here before you change that part, before you add `gl*` calls of your own, or when a call surprises you.
+
+## Loading
+
+`load()` takes a lookup from the program: a function that finds an OpenGL function by its name. A window library has one, and so does EGL. The library fills its loader, glad, through it (`modules/glad`). So it links no OpenGL library and no window library, and a context from any window system loads in the same way. Every call the library makes goes through what that lookup found, and so does every call your own code makes through `core/gl.h`.
+
+## Objects
+
+**An object is made whole by its constructor, and replaced by assigning a new one.** A texture never changes its storage, for example, so no other object is left with a name whose storage has changed. Objects are made through direct state access (`glCreate*`), which binds nothing. The one exception is a texture view, whose name comes from `glGenTextures`, because `glTextureView` takes only a name that was never bound.
+
+**Every object's name is deleted in one place.** `Object` knows what kind of object it holds. So one function deletes the name in the way that kind needs, and makes the library forget it.
+
+**One `Texture` class covers the five kinds that a shader samples,** because they allow the same operations: storage, uploads, mipmaps, sampling and images. A multisampled texture allows only storage, reads of one sample and being drawn into. It is a class of its own, `MultisampleTexture`, so there is nothing else to call on it by mistake.
+
+**There is one `Buffer` class,** because a buffer has no kind in GL 4.5. Each bind says whether it is read as vertices, indices, a block or draw commands.
+
+**A rectangle is uploaded from a buffer, never from memory.** A driver may lay a texture out in memory to suit whoever writes it, the CPU or the GPU. When the two take turns, it may lay the whole texture out again each time, and for a large texture that takes longer than a frame. When the pixels come from a buffer, the GPU does the writing every time. Two things follow from this:
+
+- A driver may lay a new texture out for the CPU at its first upload, even one from a buffer. So before a texture's first rectangle, the library has the GPU copy one block of undefined texels to the place where the rectangle then goes.
+- The first draw into a texture may lay it out again as well, whatever wrote it before. If you will draw into a large texture, do so once while it holds nothing yet.
+
+A rectangle is a `TextureRegion`, whose level, layer, offset and size each have a name. Six numbers in a row would be easy to pass in the wrong order.
+
+## What it remembers
+
+Binding what is already bound costs a driver as much as a new bind. So the library remembers what it last bound and set, and skips a call that would change nothing. What it remembers of the context itself is one record (`vkm_opengl/detail/state.h`). `load()` starts the record anew, so nothing of an earlier context stays in it.
+
+The list below is everything that it remembers of OpenGL. Texture units, vertex bindings and draw buffers are remembered up to a number that every driver has, and a call past that number always reaches OpenGL.
+
+- **Drawing state:** the depth test, its comparison and depth writes; blending and its factors; face culling, the faces that are culled and the winding of a front face; the color mask for all draw buffers together; the scissor test; the polygon mode and offset; alpha to coverage; and depth clamping. These are set in `core/context.h`. The viewport, the scissor rectangle, clip control, seamless cubes and a color mask for one draw buffer are not remembered.
+- **Bindings:** the texture in each texture unit, the vertex array, the framebuffer, the program in use and the buffer of indirect draw commands.
+- **Attachments:** which texture each framebuffer holds at each attachment point. When a texture is deleted, OpenGL detaches it only from the framebuffer that is bound. Any other framebuffer would keep its storage alive. So the library detaches it from each one that holds it.
+- **Blocks:** each `Block` keeps a copy of what its buffer holds, and sends only a value that differs.
+- **Uniforms:** each program remembers the location of every uniform it was asked for, and the value last sent there. A reload gives it a new program, and it forgets them all.
+- **Framebuffers:** each remembers its draw buffers and its read buffer. The window's are not remembered, because every `FrameBuffer` made by default, or moved from, is that same framebuffer.
+- **Textures:** a `Texture` and a `TextureView` remember how they are read, their `Sampling`. A `Texture` also remembers that its first rectangle has gone up ([Objects](#objects)). A swizzle is not remembered, so each `setSwizzle()` sends it.
+- **Vertex arrays:** each remembers which buffer feeds each of its bindings.
+- **Names:** how many names the living objects, fences and timer rings hold. While there are any, `load()` takes no other context (`core/load.h` says why).
+- **Limits:** the highest anisotropy, the longest label and the number of color attachments that the driver allows, which `load()` asks for once. A `StreamRing` asks for the alignment that its spans need, and a `TimerRing` for the bits of the driver's timer, each once.
+- **Compiling:** whether `compileInParallel()` gave this context's compiles to a thread of the driver's own. That decides whether a program is checked when it is built or at its first use.
+
+**A deleted name is forgotten at once,** because the driver may give the same name to the next object that is made. If a binding still remembered it, the new object would look as if it were bound already. Two cases need more than that:
+
+- **A texture unit** whose texture was deleted counts as unknown until its next bind. OpenGL unbinds a texture only from the target of its own kind, and a texture of another kind may still be bound in the same unit.
+- **A vertex array** may still be fed by a deleted buffer. OpenGL keeps that buffer alive until the array is fed again or deleted. So the library counts the buffers it has deleted, and after each deletion an array sends its next feed again.
+
+### What your own calls must put back
+
+All of this is right only while the library alone makes these calls, for one context and from one thread. If your own code makes one of them with `gl*`, or if another library does, put back what was there before. Suppose you set a uniform with `glProgramUniform*`, and then set it through the library to the value it last sent. The library takes that value to be there still, so it sends nothing, and yours stays.
+
+The settings for copying pixels fall under the same rule. The library counts on two things:
+
+- **Rows are tightly packed,** in uploads and in readbacks. `load()` sets their alignment to 1 once. At OpenGL's own alignment of 4, a row whose length is not a multiple of four bytes would be read skewed, and the last rows would be read past the end of your memory.
+- **An upload reads from the program's memory, and its rows are as long as what it fills.** These are OpenGL's own settings: no buffer is bound for pixel unpacking, and the row length is 0. Uploading a rectangle needs others, so it sets them for its own call and then puts 0 back. It does not remember them, because another library that uploads through the same context may set 0 itself, and vkmOpenGL would not see that.
+
+## Shaders
+
+**An error is reported once.** Whatever stops a program, a missing file or a compile error, throws one exception, and whoever made the program reports it. The constructors of `Shader` and `ComputeShader` say what can go wrong. A reload throws nothing, and logs the error instead.
+
+**Programs are built on the context's thread.** `compileInParallel()` lets the driver compile and link on a thread of its own, and a host checks a few finished programs in each frame (`checkNextShader()` says why). Two other ways gain nothing on the driver where they were measured. One is to build on another thread, in a context of its own. While that driver builds a program, every OpenGL call in the process waits, on any context and any thread, so the frame would still wait. The other is to build programs in another process and load the result. The driver then builds each program again at its first draw.
+
+**Where they are read from** can be changed only while no program lives, because a living one was read from the old folders. The include folder is there so that a stage can name a shared file such as `camera.glsl` without saying how far up it is. `ShaderSources` (`shader/shader_sources.h`) says what each folder is for.
+
+**Hot reload** watches every live shader, meaning every `Shader` and `ComputeShader` that holds a program. Each adds itself to the list of live shaders when it is made, so nobody has to register it, and none can be forgotten. The list holds its address, so a shader can be neither copied nor moved.
+
+- Each program notes the files that its last build read: its stages and every include. So saving one shader rebuilds only the programs that read it, not all of them, each of which would hold up the frame.
+- A file that changes in a program's own folder rebuilds that program too, even if it was not read before. It may be a stage that the program lacked, or an include that is now found before the one in the include folder.
+- A build that fails notes what it read too, and the include that it could not open. So the fix is seen whichever file it is made in.
+
+## What the driver compiles
+
+GLSL has no `#include`, so the library writes one text for each stage and gives the driver that. The text starts with the `#version`, the prelude and the program's defines. Then comes the stage's file, with every file it includes copied in where its `#include` stood. Read this section when a compile error names a line you do not expect, or before you change `shader/shader_preprocess.cpp`.
+
+**Each copy stands in a guard,** so a file that is included twice is compiled once. This is what is written for `#include "noise.glsl"` on line 3 of a program's first stage:
+
+```glsl
+// # include "noise.glsl"
+#line 3 1
+#ifndef VKM_INCLUDED_2
+#line 1 2
+// ... the text of noise.glsl ...
+#define VKM_INCLUDED_2
+#line 3 1
+#endif
+#ifndef VKM_INCLUDED_2
+#line 3 1
+#error the conditional groups of the file included here do not balance
+#endif
+#line 4 1
+```
+
+The `#include` itself stays as a comment. It gets a space after its `#`, as does every `#include` in the text, because one driver's shader cache treats a text with that word in its own way (`shader/shader_preprocess.cpp` says how).
+
+The library reads lines as GLSL does: a backslash at the end of a line joins the next line to it, and a comment counts as a blank. It writes each line as the file has it, ended by a line feed.
+
+**A file is copied every time it is included, and the driver picks the copy that counts.** The library does not work out which conditional groups (`#if` to `#endif`) are compiled, because drivers read directives in different ways, above all in a group that they skip. The first copy that the driver compiles to its end defines the guard, and the guard skips the others. Two things follow:
+
+- Every include is copied with all of its own includes. A file that many others need is best included by the stage alone.
+- A file that includes itself, directly or through others, is not copied into itself again. That is how a cycle ends.
+
+**A file must close the conditional groups it opens,** and no others, because the guard is a group around it. The check after each copy finds some files that break this rule: it is the `#error` above, and it is reached when the guard was not defined. It cannot find all of them, because no macro can see which groups the driver compiled. `ShaderSources` (`shader/shader_sources.h`) says what it does find, and what else a file may not hold.
+
+**Compile errors name the line in its own file.** GLSL counts lines in numbered texts and knows no file names, so a `#line` directive gives each file a number and starts its lines from 1. The number is the file's place among those that the program read, from 1, and the prelude and what else comes before the stage has 0. The exception of a failed build says which file each number stands for.
+
+A `#line` is written at the start of each file. After a file's first include, one is also written after each line that holds a `#` in its code, because such a line may end a group, and a driver reads no `#line` inside a group that it skips. When the groups of every file balance, the driver then counts as the file does, with one exception: after a file's first include, it may give another number to a line inside a group that it skips, or to the line that ends one.
+
+## Per-frame data
+
+A frame is everything that is issued from one `endFrame()` to the next, even when it wrote nothing to the ring. `StreamRing` gives each frame a region of its buffer. `buffer/stream_ring.h` says how it and `DeviceStream` work, when each moves to a larger buffer, and how a program that must not allocate memory while it runs keeps the ring from growing.
+
+**Why a region is safe to write.** A frame writes into the region of the frame that came `StreamRing::FRAMES_IN_FLIGHT` before it, and only when the GPU is done with that frame. The constant's comment says which frames those are. Any other count would be safe too.
+
+**An empty frame has no fence.** The ring learns that the GPU is done with a frame from a fence, which `endFrame()` places. A fence makes the driver hand its commands to the GPU early, and that costs the CPU time. So a frame that neither wrote bytes nor retired a buffer gets none. It still counts as a frame: the ring waits in it, as in any other, for the frame that came `FRAMES_IN_FLIGHT` before it. So a program with several rings can end all of them in every frame.
+
+**How long a frame's data is read.** It follows that nothing drawn up to the end of a frame that wrote to the ring is read any more once `FRAMES_IN_FLIGHT` more frames have ended. Use the same count when you must keep something else until no frame reads it, such as a texture. Start the count at a frame that wrote, because the ring does not wait for one that did not.
+
+## GPU time
+
+A `TimerRing` measures spans of commands. `buffer/timer_ring.h` says what a span is and when it can be read.
+
+**A span is two timestamps** (`glQueryCounter`) and not one `GL_TIME_ELAPSED` query, because only one of those can run at a time. OpenGL makes a timestamp available only when every earlier one is. So a read asks only whether the stop's is there, and the spans come back in the order they started.
+
+**Nothing waits for a slow reader.** When a span was not read before its slot is needed again, the slot's queries are written again. OpenGL then keeps only the new result, and the old span counts as dropped.
+
+**Why it holds one frame more than `StreamRing::FRAMES_IN_FLIGHT`.** While a frame starts its spans, those of the `FRAMES_IN_FLIGHT` frames before it may still be unread. When the program writes to a `StreamRing` in every frame, the oldest of these frames is finished, because the ring waited for it. If the program also reads in every frame, it takes those spans before the next frame needs their slots.
+
+**A software driver may time only part of the work.** Mesa's llvmpipe takes a span's times as it rasterizes, after the commands are flushed, much as a GPU does. But it copies a buffer, and runs a compute shader, inside the call itself. While a framebuffer is bound, a span around either of them therefore reads almost nothing. That work costs the CPU its time, at the call.
+
+## Debug features
+
+`VKM_OPENGL_CHECKS` asks for an error after every call. On a driver that runs on a thread of its own, each question waits for that thread. A build without the checks can use the driver's debug output instead, after a call to `enableGLDebugLogging()` (`core/debug.h`). That makes nothing wait, but a message may come later than the call that caused it.
