@@ -53,6 +53,22 @@ struct State {
     /// A texture's name, 0 for none, or no value where it is not known.
     using Unit = std::optional<GLuint>;
 
+    /// A texture that an InUseRing copies from, with what a copy from the corner of its level 0 needs.
+    struct KeptTexture {
+        GLuint   name    = 0;
+        GLenum   target  = GL_NONE;
+        GLenum   format  = GL_NONE;
+        uint32_t samples = 0;  ///< 0 for a texture that is not multisampled.
+        uint32_t width   = 0;  ///< The corner's width: one texel, or one block for a format that stores blocks, unless the level is narrower.
+        uint32_t height  = 0;  ///< The corner's height, as for the width.
+    };
+
+    /// A buffer that an InUseRing copies from.
+    struct KeptBuffer {
+        GLuint   name  = 0;
+        uint32_t bytes = 0;
+    };
+
     uint32_t                           names           = 0;      ///< How many GL names objects, fences and timer rings hold. load() loads no other context unless this is 0.
     Raster                             raster;
     std::array<Unit, REMEMBERED_UNITS> units;                    ///< A unit is not known after its texture was deleted, because a texture of another kind may still be bound there.
@@ -67,6 +83,11 @@ struct State {
     uint32_t                           colorPoints     = 0;      ///< GL_MAX_COLOR_ATTACHMENTS.
     uint64_t                           timerMask       = 0;      ///< The bits that the GPU's timer has. A shorter counter wraps, so a time is taken modulo it. 0 where it times nothing.
     bool                               parallelCompile = false;  ///< Whether compileInParallel() gave this context's compiles to a thread of the driver's own.
+    std::vector<KeptTexture>           keptTextures;             ///< Every living Texture and MultisampleTexture, in the order made.
+    std::vector<KeptBuffer>            keptBuffers;              ///< Every living Buffer, in the order made.
+    size_t                             nextTexture     = 0;      ///< Where in keptTextures the next turn of an InUseRing falls.
+    size_t                             nextBuffer      = 0;      ///< Where in keptBuffers the next turn of an InUseRing falls.
+    size_t                             texturesMet     = 0;      ///< How many of keptTextures, from the first, an InUseRing has made its texture to copy into for.
 };
 
 /// The record, as load() last started it.
@@ -98,6 +119,12 @@ void bindIndirect(GLuint buffer);
  * @param texture     The texture's GL name, 0 for none.
  */
 void rememberAttached(GLuint framebuffer, GLenum point, GLuint texture);
+
+/// Remember a texture just made, for InUseRing, until deleteName() deletes it.
+void rememberKept(const State::KeptTexture& texture);
+
+/// Remember a buffer just made, for InUseRing, until deleteName() deletes it.
+void rememberKept(const State::KeptBuffer& buffer);
 
 /**
  * @brief Delete a GL object, and take its name out of the record.

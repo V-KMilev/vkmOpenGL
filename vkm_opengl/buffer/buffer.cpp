@@ -8,6 +8,7 @@
 
 #include "vkm_opengl/detail/error_handle.h"
 #include "vkm_opengl/detail/range.h"
+#include "vkm_opengl/detail/state.h"
 
 namespace Vkm::OpenGL {
 
@@ -29,6 +30,7 @@ Buffer::Buffer(const std::string& label, uint32_t bytes, const void* data, GLbit
     if (!adopt(name, label)) return;
     VKM_OPENGL_CHECK(glNamedBufferStorage(name, bytes, data, storage));
     m_bytes = bytes;
+    rememberKept(State::KeptBuffer{name, bytes});
 }
 
 Buffer::Buffer(Buffer && other) noexcept

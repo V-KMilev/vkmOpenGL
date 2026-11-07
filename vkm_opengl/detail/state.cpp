@@ -42,6 +42,20 @@ void forgetAttached(Matches matches) {
     attached.erase(std::remove_if(attached.begin(), attached.end(), matches), attached.end());
 }
 
+void stepBack(size_t& place, size_t forgotten) {
+    if (forgotten < place) --place;
+}
+
+template <typename Kept, typename... Places>
+void forgetKept(std::vector<Kept>& kept, GLuint name, Places&... places) {
+    const auto named = [name](const Kept& one) { return one.name == name; };
+    const auto found = std::find_if(kept.begin(), kept.end(), named);
+    if (found == kept.end()) return;
+    // The objects after it move down a place, so each place past it moves with them.
+    (stepBack(places, static_cast<size_t>(found - kept.begin())), ...);
+    kept.erase(found);
+}
+
 } // namespace
 
 State& state() {
@@ -104,6 +118,14 @@ void rememberAttached(GLuint framebuffer, GLenum point, GLuint texture) {
     if (texture != 0) state().attached.push_back(State::Attached{framebuffer, point, texture});
 }
 
+void rememberKept(const State::KeptTexture& texture) {
+    state().keptTextures.push_back(texture);
+}
+
+void rememberKept(const State::KeptBuffer& buffer) {
+    state().keptBuffers.push_back(buffer);
+}
+
 void deleteName(Object::Kind kind, GLuint name) {
     if (name == 0) return;
     // The driver may hand a deleted name out again, so the record must forget it.
@@ -112,6 +134,7 @@ void deleteName(Object::Kind kind, GLuint name) {
             VKM_OPENGL_CHECK(glDeleteBuffers(1, &name));
             if (state().indirect == name) state().indirect = 0;
             ++state().deletedBuffers;
+            forgetKept(state().keptBuffers, name, state().nextBuffer);
             break;
         case Object::Kind::Texture:
             // The driver detaches the texture from the bound framebuffer alone. Attached to another, its storage would live on.
@@ -125,6 +148,7 @@ void deleteName(Object::Kind kind, GLuint name) {
             for (State::Unit& unit : state().units) {
                 if (unit == name) unit.reset();
             }
+            forgetKept(state().keptTextures, name, state().nextTexture, state().texturesMet);
             break;
         case Object::Kind::VertexArray:
             VKM_OPENGL_CHECK(glDeleteVertexArrays(1, &name));
