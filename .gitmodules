@@ -1,3 +1,0 @@
-[submodule "modules/glew"]
-	path = modules/glew
-	url = https://github.com/nigels-com/glew.git
