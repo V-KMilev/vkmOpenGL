@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.28.0)
 
-project(vkm_opengl VERSION 1.1.1 LANGUAGES C CXX)
+project(vkm_opengl VERSION 2.0.0 LANGUAGES C CXX)
 
 # clang-cl is refused too: it is Clang, but it reads -Wall as every warning there is.
 if(NOT CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang)$" OR NOT CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "GNU")
