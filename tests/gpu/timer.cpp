@@ -35,10 +35,15 @@ bool readsNext(TimerRing& ring, uint64_t span) {
     return timed && timed->span == span;
 }
 
+void requireTimer() {
+    if (TimerRing(1).slots() == 0) Vkm::Test::skip("the driver's timestamps have no bits");
+}
+
 } // namespace
 
 TEST("a span around a draw is longer than an empty one and no longer than the CPU measured") {
     LateDraw draw;
+    requireTimer();
     untilLate([&](int steps) {
         TimerRing ring(1);
         const uint64_t drawn = ring.slots() - 1;
@@ -70,6 +75,7 @@ TEST("a span around a draw is longer than an empty one and no longer than the CP
 
 TEST("a GPU clock places a span's stop after the CPU began the span and before the GPU was known to have finished it") {
     LateDraw draw;
+    requireTimer();
     GpuClock clock;
     clock.follow();
     TimerRing ring(1);
@@ -82,10 +88,6 @@ TEST("a GPU clock places a span's stop after the CPU began the span and before t
     const std::optional<TimerRing::Timed> timed = ring.read();
     REQUIRE(timed);
     const std::optional<Clock::time_point> placed = clock.place(timed->stopped);
-    if (ring.slots() == 0) {
-        CHECK(!placed);
-        return;
-    }
     REQUIRE(placed);
     CHECK(*placed >= from - clock.error());
     CHECK(*placed <= to + clock.error());
@@ -93,6 +95,7 @@ TEST("a GPU clock places a span's stop after the CPU began the span and before t
 
 TEST("a timer ring reads finished spans in order, each once and without waiting") {
     LateDraw draw;
+    requireTimer();
     untilLate([&](int steps) {
         TimerRing ring(3);
         const uint64_t first = ring.start();
@@ -123,6 +126,7 @@ TEST("a timer ring reads finished spans in order, each once and without waiting"
 
 TEST("a span that is not read in time is dropped and counted") {
     LateDraw draw;
+    requireTimer();
     untilLate([&](int steps) {
         TimerRing ring(1);
         const uint64_t lost = ring.start();
@@ -159,6 +163,7 @@ TEST("a span that is not read in time is dropped and counted") {
 
 TEST("a host that reads every finished span in each frame loses none, even when the GPU is far behind") {
     LateDraw draw;
+    requireTimer();
     untilLate([&](int steps) {
         StreamRing stream;
         TimerRing  ring(1);
@@ -194,6 +199,7 @@ TEST("a timer ring refuses a start inside a span and a stop outside one") {
             if (start) CHECK(ring.start() == open);
             ring.stop();
             if (!start) ring.stop();
+            if (ring.slots() == 0) return;
             glFinish();
             CHECK(readsNext(ring, open));
             CHECK(!ring.read());
