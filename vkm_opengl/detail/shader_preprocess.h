@@ -27,7 +27,7 @@ const ShaderSources& shaderSources();
  *
  * @param filePath The stage's file. A relative path starts at the working directory.
  * @param defines  Each one that definesHeld() took. Written as `#define` lines, in order.
- * @param read     Takes the canonicalPath() of each file the stage reads, once. A file is added before it is opened, so a reload knows it even when this throws. Share the list between a program's stages: a file's number is its place in it, from 1.
+ * @param read     Takes the canonicalPath() of each file the stage reads, once. A file is added before it is opened, and a missing include at each place it is looked for, so a reload knows it even when this throws. Share the list between a program's stages: a file's number is its place in it, from 1.
  * @return The stage's source, ready to compile.
  * @throws std::runtime_error When a file cannot be opened, or holds what ShaderSources refuses. The message names the file, and the file that includes it or the line.
  */

@@ -683,16 +683,20 @@ TEST("a new file that takes the place of a shared include rebuilds the program")
     CHECK(reloadChangedShaders(lookAtShaderFiles()) == 1u);
 }
 
-TEST("a program with a missing include is rebuilt once the file is written") {
+TEST("a program with a missing include is rebuilt once the file is written, wherever it is looked for") {
     Vkm::OpenGLTest::requireContext();
     const fs::path shaders = scratch() / "shaders";
+    writeText(shaders / "include" / "lib" / "all.glsl", "#include \"body.glsl\"\n");
     setShaderSources({shaders, "include", {}});
     const ComputeShader shader = programOf("sky", WORKS);
     const ComputeShader other  = programOf("other", WORKS);
     CHECK(reloadChangedShaders(lookAtShaderFiles()) == 0u);
 
-    writeCompute(shaders / "sky", "layout(local_size_x = 1) in;\n#include \"body.glsl\"\n");
-    CHECK(reloadChangedShaders(lookAtShaderFiles()) == 0u);
-    writeNewer(shaders / "include" / "body.glsl", "void main() {}\n");
-    CHECK(reloadChangedShaders(lookAtShaderFiles()) == 1u);
+    writeCompute(shaders / "sky", "layout(local_size_x = 1) in;\n#include \"lib/all.glsl\"\n");
+    for (const fs::path& at : {shaders / "include", shaders / "include" / "lib"}) {
+        CHECK(reloadChangedShaders(lookAtShaderFiles()) == 0u);
+        writeNewer(at / "body.glsl", "void main() {}\n");
+        CHECK(reloadChangedShaders(lookAtShaderFiles()) == 1u);
+        fs::remove(at / "body.glsl");
+    }
 }

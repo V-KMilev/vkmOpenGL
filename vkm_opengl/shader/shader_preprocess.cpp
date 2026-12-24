@@ -158,11 +158,14 @@ void readText(std::istream& in, const std::string& where, const Take& take) {
     if (commentOpenedOn) throw refused(where, *commentOpenedOn, "a /* */ comment never closed");
 }
 
-fs::path includedFile(const fs::path& includer, const std::string& name) {
+fs::path includedFile(const fs::path& includer, const std::string& name, std::vector<std::string>& read) {
     const fs::path beside = includer.parent_path() / name;
     std::error_code ec;
     if (heldSources().includes.empty() || fs::exists(beside, ec)) return beside;
-    return heldSources().root / heldSources().includes / name;
+    const fs::path shared = heldSources().root / heldSources().includes / name;
+    // The missing file may be written in either place, and a reload must know both.
+    if (!fs::exists(shared, ec)) read.push_back(canonicalPath(beside));
+    return shared;
 }
 
 void resolveIncludes(
@@ -212,7 +215,7 @@ void resolveIncludes(
             const size_t sign = include->sign;
             out << line.text.substr(0, sign) << "// " << line.text.substr(sign, include->end - sign) << "\n";
             const Includer here{filePath, source, line.first};
-            resolveIncludes(includedFile(filePath, include->path), here, reading, read, out);
+            resolveIncludes(includedFile(filePath, include->path, read), here, reading, read, out);
             included = true;
         } else {
             out << line.written;
