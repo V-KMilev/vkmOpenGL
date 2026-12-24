@@ -473,16 +473,10 @@ TEST("parallel compiling does not carry over to a new context") {
 TEST("every uniform setter sets its uniform") {
     Vkm::OpenGLTest::requireContext();
     ComputeShader shader = programOf("uniforms", UNIFORMS);
-    shader.setUniform4f("v4", 1.0f, 2.0f, 3.0f, 4.0f);
-    CHECK(floatsOf(shader, "v4", 4) == std::vector<float>{1.0f, 2.0f, 3.0f, 4.0f});
     shader.setUniform4fv("v4", glm::vec4(5.0f, 6.0f, 7.0f, 8.0f));
     CHECK(floatsOf(shader, "v4", 4) == std::vector<float>{5.0f, 6.0f, 7.0f, 8.0f});
-    shader.setUniform3f("v3", 1.0f, 2.0f, 3.0f);
-    CHECK(floatsOf(shader, "v3", 3) == std::vector<float>{1.0f, 2.0f, 3.0f});
     shader.setUniform3fv("v3", glm::vec3(4.0f, 5.0f, 6.0f));
     CHECK(floatsOf(shader, "v3", 3) == std::vector<float>{4.0f, 5.0f, 6.0f});
-    shader.setUniform2f("v2", 1.0f, 2.0f);
-    CHECK(floatsOf(shader, "v2", 2) == std::vector<float>{1.0f, 2.0f});
     shader.setUniform2fv("v2", glm::vec2(3.0f, 4.0f));
     CHECK(floatsOf(shader, "v2", 2) == std::vector<float>{3.0f, 4.0f});
     shader.setUniform1f("f", 5.0f);
@@ -497,7 +491,7 @@ TEST("every uniform setter sets its uniform") {
 
     shader.setUniform1i("i1", 7);
     CHECK(intsOf(shader, "i1", 1) == std::vector<int32_t>{7});
-    shader.setUniform2i("i2", 8, 9);
+    shader.setUniform2iv("i2", glm::ivec2(8, 9));
     CHECK(intsOf(shader, "i2", 2) == std::vector<int32_t>{8, 9});
     shader.setUniform3iv("i3", glm::ivec3(10, 11, 12));
     CHECK(intsOf(shader, "i3", 3) == std::vector<int32_t>{10, 11, 12});

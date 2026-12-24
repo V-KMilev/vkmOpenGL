@@ -273,29 +273,6 @@ int32_t ShaderBase::locationToChange(const char* name, const void* value, uint32
     return location;
 }
 
-void ShaderBase::setUniform4f(const char* uniformName, float f0, float f1, float f2, float f3) {
-    const float values[]   = {f0, f1, f2, f3};
-    const int32_t location = locationToChange(uniformName, &values, sizeof(values));
-    if (location != -1) VKM_OPENGL_CHECK(glProgramUniform4f(id(), location, f0, f1, f2, f3));
-}
-
-void ShaderBase::setUniform3f(const char* uniformName, float f0, float f1, float f2) {
-    const float values[]   = {f0, f1, f2};
-    const int32_t location = locationToChange(uniformName, &values, sizeof(values));
-    if (location != -1) VKM_OPENGL_CHECK(glProgramUniform3f(id(), location, f0, f1, f2));
-}
-
-void ShaderBase::setUniform2f(const char* uniformName, float f0, float f1) {
-    const float values[]   = {f0, f1};
-    const int32_t location = locationToChange(uniformName, &values, sizeof(values));
-    if (location != -1) VKM_OPENGL_CHECK(glProgramUniform2f(id(), location, f0, f1));
-}
-
-void ShaderBase::setUniform1f(const char* uniformName, float f0) {
-    const int32_t location = locationToChange(uniformName, &f0, sizeof(f0));
-    if (location != -1) VKM_OPENGL_CHECK(glProgramUniform1f(id(), location, f0));
-}
-
 void ShaderBase::setUniform4fv(const char* uniformName, const glm::vec4& v) {
     const int32_t location = locationToChange(uniformName, &v, sizeof(v));
     if (location != -1) VKM_OPENGL_CHECK(glProgramUniform4fv(id(), location, 1, &v[0]));
@@ -306,15 +283,14 @@ void ShaderBase::setUniform3fv(const char* uniformName, const glm::vec3& v) {
     if (location != -1) VKM_OPENGL_CHECK(glProgramUniform3fv(id(), location, 1, &v[0]));
 }
 
-void ShaderBase::setUniform2i(const char* uniformName, int32_t i0, int32_t i1) {
-    const int32_t values[] = {i0, i1};
-    const int32_t location = locationToChange(uniformName, &values, sizeof(values));
-    if (location != -1) VKM_OPENGL_CHECK(glProgramUniform2i(id(), location, i0, i1));
-}
-
 void ShaderBase::setUniform2fv(const char* uniformName, const glm::vec2& v) {
     const int32_t location = locationToChange(uniformName, &v, sizeof(v));
     if (location != -1) VKM_OPENGL_CHECK(glProgramUniform2fv(id(), location, 1, &v[0]));
+}
+
+void ShaderBase::setUniform1f(const char* uniformName, float f0) {
+    const int32_t location = locationToChange(uniformName, &f0, sizeof(f0));
+    if (location != -1) VKM_OPENGL_CHECK(glProgramUniform1f(id(), location, f0));
 }
 
 void ShaderBase::setUniformMatrix4fv(const char* uniformName, const glm::mat4& matrix) {
@@ -332,6 +308,11 @@ void ShaderBase::setUniformMatrix3fv(const char* uniformName, const glm::mat3& m
 void ShaderBase::setUniform1i(const char* uniformName, int32_t i0) {
     const int32_t location = locationToChange(uniformName, &i0, sizeof(i0));
     if (location != -1) VKM_OPENGL_CHECK(glProgramUniform1i(id(), location, i0));
+}
+
+void ShaderBase::setUniform2iv(const char* uniformName, const glm::ivec2& v) {
+    const int32_t location = locationToChange(uniformName, &v, sizeof(v));
+    if (location != -1) VKM_OPENGL_CHECK(glProgramUniform2iv(id(), location, 1, &v[0]));
 }
 
 void ShaderBase::setUniform3iv(const char* uniformName, const glm::ivec3& v) {

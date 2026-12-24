@@ -36,20 +36,16 @@ class ShaderBase : public Object {
         ShaderBase& operator=(ShaderBase && other) = delete;
 
         // Each sets this program's uniform, whether the program is bound or not. A name must not be null. One the program lacks is logged once.
-        void setUniform4f(const char* uniformName, float f0, float f1, float f2, float f3);
-        void setUniform3f(const char* uniformName, float f0, float f1, float f2);
-        void setUniform2f(const char* uniformName, float f0, float f1);
-        void setUniform1f(const char* uniformName, float f0);
-
         void setUniform4fv(const char* uniformName, const glm::vec4& v);
         void setUniform3fv(const char* uniformName, const glm::vec3& v);
         void setUniform2fv(const char* uniformName, const glm::vec2& v);
+        void setUniform1f(const char* uniformName, float f0);
 
         void setUniformMatrix4fv(const char* uniformName, const glm::mat4& matrix);
         void setUniformMatrix3fv(const char* uniformName, const glm::mat3& matrix);
 
         void setUniform1i(const char* uniformName, int32_t i0);
-        void setUniform2i(const char* uniformName, int32_t i0, int32_t i1);
+        void setUniform2iv(const char* uniformName, const glm::ivec2& v);
         void setUniform3iv(const char* uniformName, const glm::ivec3& v);
 
         /**
