@@ -139,7 +139,7 @@ Add the repository as a submodule:
 git submodule add https://github.com/V-KMilev/vkmOpenGL.git modules/vkmOpenGL
 ```
 
-Then `add_subdirectory` it, after the two targets it needs and does not bring: `glm`, whose types its calls take, and `vkm_log`, which it logs through. The build stops and says so when one is missing. Link `vkm_opengl`, a shared library. Include headers by the library's folder, and find everything in `Vkm::OpenGL`:
+Then `add_subdirectory` it, after the two targets it needs and does not bring: `glm`, whose types its calls take, and `vkm_log` of [vkmLog](https://github.com/V-KMilev/vkmLog), which it logs through. The build stops and says so when one is missing. Link `vkm_opengl`, a shared library: on Windows, set `CMAKE_RUNTIME_OUTPUT_DIRECTORY` before you add it, so that its DLL lies beside your program, where Windows looks for it. Include headers by the library's folder, and find everything in `Vkm::OpenGL`:
 
 ```cpp
 #include "vkm_opengl/texture/texture.h"
