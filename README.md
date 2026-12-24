@@ -125,7 +125,7 @@ A `FrameBuffer` holds the textures that a pass draws into, its attachments. `bin
 
 ## Rules that hold everywhere
 
-- **There is one context, and every call is made on its thread,** except `lookAtShaderFiles()`, which makes no OpenGL call. A program that moves to another context first destroys every object while the old one is current, and then calls `load()` again. `load()` refuses the new context while an object of the old one lives.
+- **There is one context, and every call is made on its thread,** except `lookAtShaderFiles()`, which makes no OpenGL call. No assert checks the thread. A program that moves to another context first destroys every object while the old one is current, and then calls `load()` again. `load()` refuses the new context while an object of the old one lives.
 - **An object owns what it holds in OpenGL,** from its constructor to its destructor. To change its size or format, assign it a new one. An object made by default is empty until a real one is assigned to it, but a `FrameBuffer` made by default is the window's. Only a program changes in place, when it is reloaded, so ask for its `id()` each time instead of keeping it.
 - **`const` is about what an object holds on the GPU.** An upload, a clear, a copy into it or a uniform needs an object that is not `const`. A bind, a draw or a read does not.
 - **A call that a header rules out is the caller's error.** It is asserted, with the reason. Where asserts are off, the call does nothing, logs the same reason as an error, and returns what its header says. A constructor that is refused makes an empty object.
