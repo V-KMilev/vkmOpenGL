@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <utility>
 #include <vector>
 
 #include "vkm_opengl/buffer/block.h"
@@ -592,6 +593,29 @@ TEST("a buffer refuses a range past its end, a null pointer or a copy over what 
     CHECK(Vkm::Test::countInLog("copied over themselves, from 1 to 4") == 1);
     CHECK(Vkm::Test::countInLog("copied over themselves, from 4 to 1") == 1);
     CHECK(Vkm::Test::countInLog("clear on a buffer holding no name") == 1);
+}
+
+TEST("a buffer made without GL_DYNAMIC_STORAGE_BIT refuses an update and keeps its bytes, after a move too") {
+    const auto update = [](GLbitfield storage) {
+        return Vkm::Test::inChild([=] {
+            Vkm::OpenGLTest::requireContext();
+            const uint32_t before = 7;
+            const uint32_t after  = 8;
+            Buffer made("made", sizeof(before), &before, storage);
+            Buffer moved(std::move(made));
+            Buffer buffer;
+            buffer = std::move(moved);
+            buffer.update(&after, sizeof(after));
+            uint32_t held = 0;
+            buffer.read(0, sizeof(held), &held);
+            CHECK(held == (storage == 0 ? before : after));
+            CHECK(glGetError() == GL_NO_ERROR);
+        });
+    };
+    Vkm::OpenGLTest::requireChildContext();
+    REQUIRE(update(GL_DYNAMIC_STORAGE_BIT) == Vkm::Test::Ended::Returned);
+    CHECK(update(0) == REFUSED);
+    CHECK(Vkm::Test::countInLog("which was made without GL_DYNAMIC_STORAGE_BIT") == 1);
 }
 
 TEST("a write, a read, a copy or a bind of no bytes does nothing") {

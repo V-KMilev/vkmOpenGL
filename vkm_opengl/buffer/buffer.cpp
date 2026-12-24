@@ -36,18 +36,21 @@ Buffer::Buffer(const std::string& label, uint32_t bytes, const void* data, GLbit
     VKM_OPENGL_CHECK(glCreateBuffers(1, &name));
     if (!adopt(name, label)) return;
     VKM_OPENGL_CHECK(glNamedBufferStorage(name, bytes, data, storage));
-    m_bytes = bytes;
+    m_bytes    = bytes;
+    m_writable = (storage & GL_DYNAMIC_STORAGE_BIT) != 0;
     rememberKept(State::KeptBuffer{name, bytes});
 }
 
 Buffer::Buffer(Buffer && other) noexcept
     : Object(std::move(other))
-    , m_bytes(std::exchange(other.m_bytes, 0u)) {}
+    , m_bytes(std::exchange(other.m_bytes, 0u))
+    , m_writable(std::exchange(other.m_writable, false)) {}
 
 Buffer& Buffer::operator=(Buffer && other) noexcept {
     if (this != &other) {
         Object::operator=(std::move(other));
-        m_bytes = std::exchange(other.m_bytes, 0u);
+        m_bytes    = std::exchange(other.m_bytes, 0u);
+        m_writable = std::exchange(other.m_writable, false);
     }
     return *this;
 }
@@ -56,12 +59,18 @@ void Buffer::update(const void* data, uint32_t bytes, uint32_t offset) {
     if (bytes == 0) return;
     if (!VKM_GUARD(data != nullptr, "a buffer given no bytes to write")) return;
     const bool held = VKM_GUARD(
-        fits(offset, bytes, m_bytes),
-        "%u bytes at %u overrun a %u byte buffer",
-        bytes,
-        offset,
-        m_bytes
-    );
+            fits(offset, bytes, m_bytes),
+            "%u bytes at %u overrun a %u byte buffer",
+            bytes,
+            offset,
+            m_bytes
+        )
+        && VKM_GUARD(
+            m_writable,
+            "%u bytes written to buffer %u, which was made without GL_DYNAMIC_STORAGE_BIT",
+            bytes,
+            id()
+        );
     if (!held) return;
     VKM_OPENGL_CHECK(glNamedBufferSubData(id(), offset, bytes, data));
 }

@@ -84,6 +84,8 @@ class Buffer : public Object {
         /**
          * @brief Write @p bytes of @p data at @p offset.
          *
+         * Only a buffer made with GL_DYNAMIC_STORAGE_BIT takes them.
+         *
          * @param data   Null only when @p bytes is 0.
          * @param bytes  How many. The write must end within size(). 0 writes nothing.
          * @param offset Where in the buffer the bytes land.
@@ -143,7 +145,8 @@ class Buffer : public Object {
         uint32_t size() const { return m_bytes; }
 
     private:
-        uint32_t m_bytes = 0;
+        uint32_t m_bytes    = 0;
+        bool     m_writable = false;  ///< Made with GL_DYNAMIC_STORAGE_BIT.
 };
 
 } // namespace Vkm::OpenGL
