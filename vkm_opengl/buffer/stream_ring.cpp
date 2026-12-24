@@ -3,7 +3,6 @@
 #include "vkm_opengl/buffer/stream_ring.h"
 
 #include <algorithm>
-#include <cstddef>
 #include <cstring>
 #include <utility>
 
@@ -19,21 +18,10 @@ namespace {
 
 constexpr GLbitfield MAPPING = GL_MAP_WRITE_BIT | GL_MAP_PERSISTENT_BIT | GL_MAP_COHERENT_BIT;
 
-uint32_t alignUp(uint32_t bytes, uint32_t alignment) {
-    // For a power of two, as spanAlignment() returns.
-    return (bytes + alignment - 1) & ~(alignment - 1);
-}
-
-uint32_t spanAlignment() {
-    // A vertex fetch, an indirect command and a pixel transfer need a value to start at a multiple of its size.
-    constexpr GLint least = alignof(std::max_align_t);
-    GLint storage = least;
-    GLint uniform = least;
-    VKM_OPENGL_CHECK(glGetIntegerv(GL_SHADER_STORAGE_BUFFER_OFFSET_ALIGNMENT, &storage));
-    VKM_OPENGL_CHECK(glGetIntegerv(GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT, &uniform));
-    uint32_t alignment = least;
-    while (alignment < static_cast<uint32_t>(std::max(storage, uniform))) alignment <<= 1;
-    return alignment;
+uint32_t alignUp(uint32_t bytes) {
+    // For a shader's block. It is also a multiple of the size of any value that a vertex fetch, an indirect command or a pixel transfer reads.
+    constexpr uint32_t step = MOST_OFFSET_ALIGNMENT;
+    return (bytes + step - 1) / step * step;
 }
 
 } // namespace
@@ -78,7 +66,7 @@ BufferSpan StreamRing::write(const void* data, uint32_t bytes) {
     Region& region        = m_regions[m_region];
     const uint32_t offset = m_cursor;
     std::memcpy(region.mapped + offset, data, bytes);
-    m_cursor = alignUp(m_cursor + bytes, m_alignment);
+    m_cursor = alignUp(m_cursor + bytes);
     return BufferSpan{region.buffer.id(), offset, bytes};
 }
 
@@ -132,7 +120,6 @@ void StreamRing::open() {
 }
 
 void StreamRing::remake() {
-    if (m_alignment == 0) m_alignment = spanAlignment();
     if (m_regions[m_region].buffer.id() == 0) {
         // All in one frame, which the ring's user can end before play.
         for (Region& region : m_regions) make(region);

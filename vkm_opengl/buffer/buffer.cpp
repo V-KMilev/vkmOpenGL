@@ -16,6 +16,13 @@ void bindRange(GLenum target, uint32_t binding, const BufferSpan& span) {
     const bool indexed = target == GL_SHADER_STORAGE_BUFFER || target == GL_UNIFORM_BUFFER;
     if (!VKM_GUARD(indexed, "a range bound at 0x%x, not a storage or a uniform buffer", target)) return;
     if (!span) return;
+    const bool aligned = VKM_GUARD(
+        span.offset % MOST_OFFSET_ALIGNMENT == 0,
+        "a range bound from offset %u, not a multiple of %u",
+        span.offset,
+        MOST_OFFSET_ALIGNMENT
+    );
+    if (!aligned) return;
     VKM_OPENGL_CHECK(glBindBufferRange(target, binding, span.buffer, span.offset, span.bytes));
 }
 

@@ -39,7 +39,7 @@ The list below is everything that it remembers of OpenGL. Texture units, vertex 
 - **Vertex arrays:** each remembers which buffer feeds each of its bindings.
 - **Objects kept in use:** every living texture and buffer, in the order made, which of each an `InUseRing` copies from next, and how many of the textures it has met ([Memory kept in place](#memory-kept-in-place)). A view takes no turn, as it holds no memory of its own.
 - **Names:** how many names the living objects, fences and timer rings hold. While there are any, `load()` takes no other context (`core/load.h` says why).
-- **Limits:** the highest anisotropy, the longest label and the number of color attachments that the driver allows, and the bits of the GPU's timer, which `load()` asks for once. A `StreamRing` asks once for the alignment that its spans need.
+- **Limits:** the highest anisotropy, the longest label and the number of color attachments that the driver allows, and the bits of the GPU's timer, which `load()` asks for once.
 - **Compiling:** whether `compileInParallel()` gave this context's compiles to threads of the driver's own. That decides whether a program is built as it is made, or later.
 
 **A deleted name is forgotten at once,** because the driver may give the same name to the next object that is made. If a binding still remembered it, the new object would look as if it were bound already. Two cases need more than that:

@@ -77,7 +77,7 @@ GLFunction streamLookup(const char* name) {
     return Vkm::OpenGLTest::standInLookup(name);
 }
 
-constexpr uint32_t REGION = 64;  ///< What a region of a test's ring holds.
+constexpr uint32_t REGION = Vkm::OpenGL::MOST_OFFSET_ALIGNMENT;  ///< What a region of a test's ring holds: one write that long ends where the next can begin.
 
 const std::vector<uint8_t> BYTES(4 * REGION, 1);
 

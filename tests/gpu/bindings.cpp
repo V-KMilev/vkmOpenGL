@@ -535,6 +535,29 @@ TEST("bindRange() refuses any target but a storage or a uniform buffer") {
     CHECK(Vkm::Test::countInLog("a range bound at 0x92c0, not a storage or a uniform buffer") == 1);
 }
 
+TEST("bindRange() refuses an offset that some driver would refuse, and binds at one that every driver takes") {
+    Vkm::OpenGLTest::requireChildContext();
+    const auto bind = [](GLenum target, GLenum start) {
+        return Vkm::Test::inChild([=] {
+            Vkm::OpenGLTest::requireContext();
+            const Buffer buffer("buffer", 2 * MOST_OFFSET_ALIGNMENT);
+            const auto startsAt = [start] {
+                GLint64 offset = 0;
+                glGetInteger64i_v(start, 0, &offset);
+                return offset;
+            };
+            bindRange(target, 0, buffer.span(MOST_OFFSET_ALIGNMENT, 16));
+            CHECK(startsAt() == GLint64{MOST_OFFSET_ALIGNMENT});
+            bindRange(target, 0, buffer.span(MOST_OFFSET_ALIGNMENT / 2, 16));
+            CHECK(startsAt() == GLint64{MOST_OFFSET_ALIGNMENT});
+            CHECK(glGetError() == GL_NO_ERROR);
+        });
+    };
+    CHECK(bind(GL_SHADER_STORAGE_BUFFER, GL_SHADER_STORAGE_BUFFER_START) == REFUSED);
+    CHECK(bind(GL_UNIFORM_BUFFER, GL_UNIFORM_BUFFER_START) == REFUSED);
+    CHECK(Vkm::Test::countInLog("a range bound from offset 128, not a multiple of 256") == 2);
+}
+
 TEST("a deleted framebuffer is forgotten, even when a new one gets its name") {
     Vkm::OpenGLTest::requireContext();
     const Texture kept("kept", SMALL);

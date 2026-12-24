@@ -126,7 +126,6 @@ class StreamRing {
         uint32_t m_regionBytes = 0;  ///< The room every region is given, as each next opens. 0 until a ring that sizes itself is written or given room. A region's buffer is exactly this long, so fits() answers the same before it is made as after.
         uint32_t m_region      = 0;  ///< The open region, or the last one opened.
         uint32_t m_cursor      = 0;  ///< Where the next span starts in the open region, aligned. 0 between frames.
-        uint32_t m_alignment   = 0;  ///< Of every span. Known once the first buffer is made.
         uint32_t m_frame       = 0;  ///< How many frames have ended.
         bool     m_open        = false;  ///< From the frame's first write to its end.
 

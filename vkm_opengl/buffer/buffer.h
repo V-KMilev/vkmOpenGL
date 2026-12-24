@@ -24,12 +24,14 @@ struct BufferSpan {
     explicit operator bool() const { return bytes > 0; }
 };
 
+constexpr uint32_t MOST_OFFSET_ALIGNMENT = 256;  ///< A range that starts at a multiple of this many bytes can be bound on every driver. OpenGL lets none ask for more.
+
 /**
  * @brief Bind @p span to an indexed binding point, where a shader's block reads it.
  *
  * @param target  GL_SHADER_STORAGE_BUFFER or GL_UNIFORM_BUFFER.
  * @param binding The binding point.
- * @param span    The range to bind. Bind a StreamRing's span in the frame it was written.
+ * @param span    The range to bind. Its offset must be a multiple of MOST_OFFSET_ALIGNMENT, as a StreamRing's is, so that every driver takes it. Bind a StreamRing's span in the frame it was written.
  */
 void bindRange(GLenum target, uint32_t binding, const BufferSpan& span);
 

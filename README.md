@@ -181,7 +181,7 @@ Each header is under `vkm_opengl/`. The library's own headers are under `vkm_ope
 | `texture/sampling.h`            | `Sampling`, `maxSupportedAnisotropy`                                                                                   |
 | `texture/sampler.h`             | `Sampler`                                                                                                              |
 | `texture/cube_faces.h`          | `cubeFaceView`                                                                                                         |
-| `buffer/buffer.h`               | `Buffer`, `BufferSpan`, `bindRange`, `grownTo`                                                                         |
+| `buffer/buffer.h`               | `Buffer`, `BufferSpan`, `bindRange`, `MOST_OFFSET_ALIGNMENT`, `grownTo`                                                |
 | `buffer/block.h`                | `Block`                                                                                                                |
 | `buffer/stream_ring.h`          | `StreamRing`, `DeviceStream`                                                                                           |
 | `buffer/fence.h`                | `Fence`                                                                                                                |

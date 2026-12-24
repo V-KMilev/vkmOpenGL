@@ -40,7 +40,7 @@ std::vector<uint8_t> bytesFrom(uint8_t first, uint32_t count) {
     return bytes;
 }
 
-constexpr uint32_t SMALL_WRITES = 4096;  ///< Room in a region for a few small writes, each at the largest alignment that OpenGL allows a driver, 256 bytes.
+constexpr uint32_t SMALL_WRITES = 16 * MOST_OFFSET_ALIGNMENT;  ///< Room in a region for a few small writes.
 
 GLint64 sizeOf(GLuint buffer) {
     GLint64 bytes = 0;
@@ -52,13 +52,6 @@ std::vector<uint8_t> held(const BufferSpan& span) {
     std::vector<uint8_t> bytes(span.bytes);
     glGetNamedBufferSubData(span.buffer, span.offset, span.bytes, bytes.data());
     return bytes;
-}
-
-uint32_t spanAlignment() {
-    StreamRing    ring(SMALL_WRITES);
-    const uint8_t byte     = 1;
-    const BufferSpan first = ring.write(&byte, 1);
-    return ring.write(&byte, 1).offset - first.offset;
 }
 
 } // namespace
@@ -76,10 +69,10 @@ TEST("a ring keeps each write whole, at an offset that any shader block can bind
     const BufferSpan first  = ring.write(a.data(), static_cast<uint32_t>(a.size()));
     const BufferSpan second = ring.write(b.data(), static_cast<uint32_t>(b.size()));
     CHECK(second.offset >= first.offset + first.bytes);
-    for (const BufferSpan& span : {first, second}) {
-        CHECK(span.offset % static_cast<uint32_t>(storage) == 0u);
-        CHECK(span.offset % static_cast<uint32_t>(uniform) == 0u);
-    }
+    CHECK(second.offset % MOST_OFFSET_ALIGNMENT == 0u);
+    // This driver asks for no more than that.
+    CHECK(MOST_OFFSET_ALIGNMENT % static_cast<uint32_t>(storage) == 0u);
+    CHECK(MOST_OFFSET_ALIGNMENT % static_cast<uint32_t>(uniform) == 0u);
     CHECK(held(first) == a);
     CHECK(held(second) == b);
     CHECK(!ring.write(a.data(), 0));
@@ -148,7 +141,6 @@ TEST("a ring that a frame outgrows has room for that frame and half as much agai
 
 TEST("a ring never grows while its host ends the frame whenever a write does not fit") {
     Vkm::OpenGLTest::requireContext();
-    const uint32_t alignment = spanAlignment();
     // Odd, so no multiple of any alignment. The region ends where it was asked to, not where the alignment would round it to.
     const uint32_t regionBytes = 9999;
     const std::vector<uint8_t> bytes = bytesFrom(1, regionBytes);
@@ -168,7 +160,7 @@ TEST("a ring never grows while its host ends the frame whenever a write does not
         REQUIRE(ring.fits(length));
         const BufferSpan span = ring.write(bytes.data(), length);
         buffers.insert(span.buffer);
-        CHECK(span.offset % alignment == 0u);
+        CHECK(span.offset % MOST_OFFSET_ALIGNMENT == 0u);
         CHECK(span.offset + span.bytes <= regionBytes);
     }
     // A buffer for each region, all made by the first write.
@@ -185,7 +177,7 @@ TEST("a ring never grows while its host ends the frame whenever a write does not
 
 TEST("fits() answers yes exactly when the next write stays in the same buffer") {
     Vkm::OpenGLTest::requireContext();
-    const uint32_t alignment = spanAlignment();
+    const uint32_t alignment = MOST_OFFSET_ALIGNMENT;
     const std::vector<uint8_t> bytes = bytesFrom(1, 8 * alignment);
     // One region is a multiple of the alignment, and the other ends three bytes past one.
     for (const uint32_t regionBytes : {4 * alignment, 4 * alignment + 3}) {
