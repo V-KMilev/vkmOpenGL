@@ -121,7 +121,7 @@ Every draw is a member of the array it draws from and binds that array itself: p
 
 ### Framebuffers
 
-A `FrameBuffer` holds the textures that a pass draws into, its attachments. `bind()` makes the draws that follow go there. It also clears its attachments and copies pixels to another framebuffer (`blit()`). A `FrameBuffer` made by default is the window's, which is used in the same way and takes no texture.
+A `FrameBuffer` holds the textures that a pass draws into, its attachments. `bind()` makes the draws that follow go there. The framebuffer also clears its attachments (`clearColor()`, `clearDepth()`) and copies pixels to another one (`blit()`). A `FrameBuffer` made by default is the window's, which is used in the same way and takes no texture.
 
 ## Rules that hold everywhere
 
