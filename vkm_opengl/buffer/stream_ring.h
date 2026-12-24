@@ -17,7 +17,7 @@ namespace Vkm::OpenGL {
  *
  * A write that does not fit its region moves the region to a larger buffer, as grownTo() says. Each other region moves to one as large when it next opens, so the growth of the other regions is paid one buffer a frame. A frame that outgrows its own region while it writes makes one more each time.
  *
- * To allocate nothing in play, give the ring its room before, as it is made or with reserve(), and end frames until sized(). In play, end the frame when fits() answers no.
+ * To allocate nothing in play, give the ring its room before, as it is made or with reserve(), and end frames until sized(). roomFor() says how much several writes need. In play, end the frame when fits() answers no.
  */
 class StreamRing {
     public:
@@ -60,10 +60,21 @@ class StreamRing {
         /**
          * @brief Whether the next write(), of @p bytes, fits its region, so that the region does not move to a larger buffer.
          *
-         * @param bytes 0 always fits. More than a region holds never does, and a ring that sizes itself has no room before its first write() or reserve().
+         * @param bytes What one write takes, or what roomFor() answers for several. 0 always fits. More than a region holds never does, and a ring that sizes itself has no room before its first write() or reserve().
          * @return The answer, with the span's alignment counted. Between frames it is for the region that the next write() opens.
          */
-        bool fits(uint32_t bytes) const;
+        bool fits(uint64_t bytes) const;
+
+        /**
+         * @brief The room that several writes in one frame take at most.
+         *
+         * It counts the gap after each write but the last, which the ring leaves so that every span can be bound.
+         *
+         * @param bytes  The bytes of all the writes together.
+         * @param writes How many writes there are. 0 counts as one.
+         * @return In bytes. It may be more than MOST_REGION_BYTES, which no region holds.
+         */
+        static uint64_t roomFor(uint64_t bytes, uint32_t writes);
 
         /**
          * @brief Give every region room for @p bytes.

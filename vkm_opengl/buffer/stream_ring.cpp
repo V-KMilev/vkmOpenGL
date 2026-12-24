@@ -70,11 +70,16 @@ BufferSpan StreamRing::write(const void* data, uint32_t bytes) {
     return BufferSpan{region.buffer.id(), offset, bytes};
 }
 
-bool StreamRing::fits(uint32_t bytes) const {
+bool StreamRing::fits(uint64_t bytes) const {
     // Between frames the next region opens with the ring's room; one given more since it opened has less.
     const uint32_t room = m_open ? m_regions[m_region].buffer.size() : m_regionBytes;
     // The aligned cursor may lie past the end of a region whose size is no multiple of the alignment.
     return bytes == 0 || OpenGL::fits(m_cursor, bytes, room);
+}
+
+uint64_t StreamRing::roomFor(uint64_t bytes, uint32_t writes) {
+    const uint64_t gaps = std::max(writes, 1u) - 1;
+    return bytes + gaps * (MOST_OFFSET_ALIGNMENT - 1);
 }
 
 void StreamRing::reserve(uint32_t bytes) {

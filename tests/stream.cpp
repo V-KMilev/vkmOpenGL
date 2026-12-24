@@ -336,6 +336,33 @@ TEST("a write past its open region moves it to all the room the ring was given, 
     CHECK(g_buffers.at(span.buffer).size() == 4 * REGION);
 }
 
+TEST("a ring with roomFor() its writes makes no buffer for them, and one with a byte less makes one") {
+    REQUIRE(Vkm::OpenGL::load(streamLookup).ok);
+    // Of one byte each, so that every gap is as long as it can be.
+    constexpr uint32_t WRITES = 5;
+    const auto buffersFor = [](uint32_t room) {
+        StreamRing ring(room);
+        ring.write(BYTES.data(), 1);
+        const GLuint before = g_named;
+        for (uint32_t written = 1; written < WRITES; ++written) ring.write(BYTES.data(), 1);
+        return g_named - before;
+    };
+    const auto room = static_cast<uint32_t>(StreamRing::roomFor(WRITES, WRITES));
+    CHECK(buffersFor(room) == 0u);
+    CHECK(buffersFor(room - 1) == 1u);
+    CHECK(StreamRing::roomFor(REGION, 1) == REGION);
+    CHECK(StreamRing::roomFor(0, 0) == 0u);
+}
+
+TEST("nothing past 4 GiB fits a ring, though it may have room for the low 32 bits of the length") {
+    REQUIRE(Vkm::OpenGL::load(streamLookup).ok);
+    StreamRing ring(2 * REGION);
+    ring.write(BYTES.data(), REGION);
+    REQUIRE(ring.fits(REGION));
+    constexpr uint64_t PAST = uint64_t{1} << 32;
+    for (const uint64_t bytes : {PAST, PAST + REGION, UINT64_MAX}) CHECK(!ring.fits(bytes));
+}
+
 TEST("a ring refuses to reserve more room than a region can have") {
     const auto reserve = [](uint32_t bytes) {
         return Vkm::Test::inChild([=] {

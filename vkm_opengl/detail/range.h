@@ -9,7 +9,7 @@ namespace Vkm::OpenGL {
  *
  * The sum cannot wrap.
  */
-inline bool fits(uint32_t first, uint32_t count, uint32_t size) {
+inline bool fits(uint64_t first, uint64_t count, uint64_t size) {
     return count <= size && first <= size - count;
 }
 
