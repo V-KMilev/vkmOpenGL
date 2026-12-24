@@ -82,7 +82,7 @@ class ReadbackBuffer {
         /**
          * @brief Whether the capture in flight has landed.
          *
-         * It does not wait, and answers true once for each capture.
+         * It does not wait, and answers true once for each capture. It also sends the capture to the GPU, so a caller that keeps asking gets it with no flush of its own.
          *
          * @return False while the capture is in flight, and when there is none. A check that fails, e.g. with no context current, is logged and ends the capture, which then never arrives.
          */

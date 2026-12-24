@@ -15,7 +15,7 @@ namespace Vkm::OpenGL {
  *
  * A frame is everything issued from one endFrame() to the next. Each frame writes into a region of its own, one of FRAMES_IN_FLIGHT, and each region is a buffer of its own, all made in one frame. A frame's first write(), or its endFrame() when it wrote nothing, opens its region: it waits until the GPU has finished the frame that last used it.
  *
- * A write that does not fit its region moves the region to a larger buffer, as grownTo() says. Each other region moves to one as large when it next opens, so the growth of the other regions is paid one buffer a frame. A frame that outgrows its own region while it writes makes one more each time.
+ * A write that does not fit its region moves the region to a larger buffer, as grownTo() says. Each other region moves to one as large when it next opens, so the growth of the other regions is paid one buffer a frame. A frame that outgrows its own region while it writes makes one more each time. When the driver maps no memory for a region, the program stops, because what the frame writes would have nowhere to go.
  *
  * To allocate nothing in play, give the ring its room before, as it is made or with reserve(), and end frames until sized(). roomFor() says how much several writes need. In play, end the frame when fits() answers no.
  */

@@ -28,7 +28,7 @@ class Fence {
         /**
          * @brief Whether the GPU has finished the marked commands.
          *
-         * It does not wait, and drops a mark that has passed.
+         * It does not wait, and drops a mark that has passed. While the marked commands run, it also sends them to the GPU, so a caller that keeps asking gets its yes with no flush of its own.
          *
          * @return True when nothing is marked too. False while the commands run, and once from a check that failed, which logs an error and drops the mark. A later check then answers true, though the commands may not have finished.
          */
