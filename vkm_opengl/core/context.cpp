@@ -43,8 +43,7 @@ constexpr size_t mostValues() {
 void toggle(bool& cached, GLenum capability, bool enable) {
     if (cached == enable) return;
     cached = enable;
-    if (enable) VKM_OPENGL_CHECK(glEnable(capability));
-    else        VKM_OPENGL_CHECK(glDisable(capability));
+    setCapability(capability, enable);
 }
 
 State::Raster& raster() {
@@ -178,8 +177,7 @@ void setClipControl(GLenum origin, GLenum depth) {
 }
 
 void setSeamlessCubes(bool enable) {
-    if (enable) VKM_OPENGL_CHECK(glEnable(GL_TEXTURE_CUBE_MAP_SEAMLESS));
-    else        VKM_OPENGL_CHECK(glDisable(GL_TEXTURE_CUBE_MAP_SEAMLESS));
+    setCapability(GL_TEXTURE_CUBE_MAP_SEAMLESS, enable);
 }
 
 void setPolygonMode(GLenum mode) {

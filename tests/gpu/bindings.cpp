@@ -503,6 +503,48 @@ TEST("load() refuses a new context while an object of the old one still exists")
     CHECK(load(eglGetProcAddress).ok);
 }
 
+TEST("load() unbinds what was bound in the context before") {
+    Vkm::OpenGLTest::requireContext();
+    // Made and bound without the library's knowledge.
+    GLuint array       = 0;
+    GLuint framebuffer = 0;
+    GLuint buffer      = 0;
+    glCreateVertexArrays(1, &array);
+    glCreateFramebuffers(1, &framebuffer);
+    glCreateBuffers(1, &buffer);
+    const char* source = "#version 450 core\nlayout(local_size_x = 1) in;\nvoid main() {}\n";
+    glUseProgram(glCreateShaderProgramv(GL_COMPUTE_SHADER, 1, &source));
+    glBindVertexArray(array);
+    glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+    glBindBuffer(GL_DRAW_INDIRECT_BUFFER, buffer);
+    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, buffer);
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, 8);
+    REQUIRE(glGetError() == GL_NO_ERROR);
+
+    REQUIRE(load(eglGetProcAddress).ok);
+    CHECK(boundOf(GL_CURRENT_PROGRAM) == 0u);
+    CHECK(boundOf(GL_VERTEX_ARRAY_BINDING) == 0u);
+    CHECK(boundOf(GL_DRAW_FRAMEBUFFER_BINDING) == 0u);
+    CHECK(boundOf(GL_READ_FRAMEBUFFER_BINDING) == 0u);
+    CHECK(boundOf(GL_DRAW_INDIRECT_BUFFER_BINDING) == 0u);
+    CHECK(boundOf(GL_PIXEL_UNPACK_BUFFER_BINDING) == 0u);
+    CHECK(boundOf(GL_UNPACK_ROW_LENGTH) == 0u);
+}
+
+TEST("the first bind to a texture unit after load() reaches OpenGL, whatever the context held there") {
+    Vkm::OpenGLTest::requireContext();
+    // Made and bound without the library's knowledge.
+    GLuint texture = 0;
+    glCreateTextures(GL_TEXTURE_2D, 1, &texture);
+    glBindTextureUnit(6, texture);
+    REQUIRE(glGetError() == GL_NO_ERROR);
+
+    REQUIRE(load(eglGetProcAddress).ok);
+    Texture{}.bindSlot(6);
+    glActiveTexture(GL_TEXTURE6);
+    CHECK(boundOf(GL_TEXTURE_BINDING_2D) == 0u);
+}
+
 TEST("load() refuses a context made with KHR_no_error and says why") {
     Vkm::OpenGLTest::requireNoErrorContext();
     const Loaded loaded = load(eglGetProcAddress);

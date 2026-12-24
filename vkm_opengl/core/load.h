@@ -29,7 +29,7 @@ struct Loaded {
  *
  * To move to a new context, first destroy every object, fence and timer ring while the old one is current. While one still holds a GL name, load() answers no and changes nothing, because in the new context that name may belong to another object.
  *
- * It sets GL_PACK_ALIGNMENT and GL_UNPACK_ALIGNMENT to 1. Every upload and readback of the library needs them so.
+ * It puts everything that the library remembers of OpenGL at OpenGL's initial values, so the context may have been drawn in before. For its uploads and readbacks it sets GL_PACK_ALIGNMENT and GL_UNPACK_ALIGNMENT to 1 and GL_UNPACK_ROW_LENGTH to 0, and unbinds GL_PIXEL_UNPACK_BUFFER. Anything else, such as the viewport or the texture in a unit, stays as it was.
  *
  * @param lookup The window library's lookup, or EGL's. Null loads nothing.
  * @return Whether it loaded, and if not, why. Never throws.

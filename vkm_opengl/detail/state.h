@@ -71,7 +71,7 @@ struct State {
 
     uint32_t                           names           = 0;      ///< How many GL names objects, fences and timer rings hold. load() loads no other context unless this is 0.
     Raster                             raster;
-    std::array<Unit, REMEMBERED_UNITS> units;                    ///< A unit is not known after its texture was deleted, because a texture of another kind may still be bound there.
+    std::array<Unit, REMEMBERED_UNITS> units;                    ///< A unit is not known until its first bind, nor after its texture was deleted, because a texture of another kind may still be bound there.
     GLuint                             array           = 0;
     GLuint                             program         = 0;      ///< The one in use.
     GLuint                             framebuffer     = 0;      ///< Bound for drawing and reading. 0 is the window's.
@@ -93,8 +93,15 @@ struct State {
 /// The record, as load() last started it.
 State& state();
 
-/// Start the record anew for the context just loaded: GL's initial values, and the driver's limits.
+/**
+ * @brief Start the record anew for the context just loaded: GL's initial values, and the driver's limits.
+ *
+ * It sets GL to those values too, because the context may have been drawn in before.
+ */
 void resetState();
+
+/// Turn @p capability on or off in GL, whatever the record says of it.
+void setCapability(GLenum capability, bool enable);
 
 /// Bind @p texture, of any target, to sampler unit @p unit, unless it is bound there already.
 void bindTextureUnit(uint32_t unit, GLuint texture);

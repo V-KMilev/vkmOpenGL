@@ -26,7 +26,10 @@ inline void GLAPIENTRY standInQueryiv(GLenum, GLenum, GLint* value) {
 inline GLenum GLAPIENTRY standInError() {
     return GL_NO_ERROR;
 }
-inline void GLAPIENTRY standInPixelStore(GLenum, GLint) {}
+
+/// For any function that only sets something.
+template <typename... Values>
+void GLAPIENTRY standInSet(Values...) {}
 
 /// A stand-in as a lookup hands it out.
 template <typename Function>
@@ -40,12 +43,25 @@ Vkm::OpenGL::GLFunction standIn(Function* function) {
  * Null for a function that load() does not call.
  */
 inline Vkm::OpenGL::GLFunction standInLookup(const char* name) {
-    if (std::strcmp(name, "glGetString") == 0)   return standIn(standInString);
-    if (std::strcmp(name, "glGetStringi") == 0)  return standIn(standInStringi);
-    if (std::strcmp(name, "glGetIntegerv") == 0) return standIn(standInIntegerv);
-    if (std::strcmp(name, "glGetQueryiv") == 0)  return standIn(standInQueryiv);
-    if (std::strcmp(name, "glGetError") == 0)    return standIn(standInError);
-    if (std::strcmp(name, "glPixelStorei") == 0) return standIn(standInPixelStore);
+    if (std::strcmp(name, "glGetString") == 0)       return standIn(standInString);
+    if (std::strcmp(name, "glGetStringi") == 0)      return standIn(standInStringi);
+    if (std::strcmp(name, "glGetIntegerv") == 0)     return standIn(standInIntegerv);
+    if (std::strcmp(name, "glGetQueryiv") == 0)      return standIn(standInQueryiv);
+    if (std::strcmp(name, "glGetError") == 0)        return standIn(standInError);
+    if (std::strcmp(name, "glDisable") == 0)         return standIn(standInSet<GLenum>);
+    if (std::strcmp(name, "glColorMask") == 0)       return standIn(standInSet<GLboolean, GLboolean, GLboolean, GLboolean>);
+    if (std::strcmp(name, "glDepthMask") == 0)       return standIn(standInSet<GLboolean>);
+    if (std::strcmp(name, "glDepthFunc") == 0)       return standIn(standInSet<GLenum>);
+    if (std::strcmp(name, "glCullFace") == 0)        return standIn(standInSet<GLenum>);
+    if (std::strcmp(name, "glFrontFace") == 0)       return standIn(standInSet<GLenum>);
+    if (std::strcmp(name, "glBlendFunc") == 0)       return standIn(standInSet<GLenum, GLenum>);
+    if (std::strcmp(name, "glPolygonMode") == 0)     return standIn(standInSet<GLenum, GLenum>);
+    if (std::strcmp(name, "glPolygonOffset") == 0)   return standIn(standInSet<GLfloat, GLfloat>);
+    if (std::strcmp(name, "glBindVertexArray") == 0) return standIn(standInSet<GLuint>);
+    if (std::strcmp(name, "glUseProgram") == 0)      return standIn(standInSet<GLuint>);
+    if (std::strcmp(name, "glBindFramebuffer") == 0) return standIn(standInSet<GLenum, GLuint>);
+    if (std::strcmp(name, "glBindBuffer") == 0)      return standIn(standInSet<GLenum, GLuint>);
+    if (std::strcmp(name, "glPixelStorei") == 0)     return standIn(standInSet<GLenum, GLint>);
     return nullptr;
 }
 

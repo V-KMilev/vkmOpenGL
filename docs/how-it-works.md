@@ -25,7 +25,7 @@ A rectangle is a `TextureRegion`, whose level, layer, offset and size each have 
 
 ## What it remembers
 
-Binding what is already bound costs a driver as much as a new bind. So the library remembers what it last bound and set, and skips a call that would change nothing. What it remembers of the context itself is one record (`vkm_opengl/detail/state.h`). `load()` starts the record anew, so nothing of an earlier context stays in it.
+Binding what is already bound costs a driver as much as a new bind. So the library remembers what it last bound and set, and skips a call that would change nothing. What it remembers of the context itself is one record (`vkm_opengl/detail/state.h`). `load()` starts the record anew, so nothing of an earlier context stays in it. It then sets OpenGL to what the record says, because the context may have been drawn in before. Only the texture units stay as they are, and each counts as unknown until its first bind.
 
 The list below is everything that it remembers of OpenGL. Texture units, vertex bindings and draw buffers are remembered up to a number that every driver has, and a call past that number always reaches OpenGL.
 
@@ -54,7 +54,7 @@ All of this is right only while the library alone makes these calls, for one con
 The settings for copying pixels fall under the same rule. The library counts on two things:
 
 - **Rows are tightly packed,** in uploads and in readbacks. `load()` sets their alignment to 1 once. At OpenGL's own alignment of 4, a row whose length is not a multiple of four bytes would be read skewed, and the last rows would be read past the end of your memory.
-- **An upload reads from the program's memory, and its rows are as long as what it fills.** These are OpenGL's own settings: no buffer is bound for pixel unpacking, and the row length is 0. Uploading a rectangle needs others, so it sets them for its own call and then puts 0 back. It does not remember them, because another library that uploads through the same context may set 0 itself, and vkmOpenGL would not see that.
+- **An upload reads from the program's memory, and its rows are as long as what it fills.** These are OpenGL's own settings, which `load()` sets once: no buffer is bound for pixel unpacking, and the row length is 0. Uploading a rectangle needs others, so it sets them for its own call and then puts 0 back. It does not remember them, because another library that uploads through the same context may set 0 itself, and vkmOpenGL would not see that.
 
 ## Shaders
 

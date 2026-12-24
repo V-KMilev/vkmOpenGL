@@ -36,6 +36,33 @@ uint64_t queryTimerMask() {
     return bits >= 64 ? ~uint64_t{0} : (uint64_t{1} << bits) - 1;
 }
 
+void sendRecord() {
+    const State::Raster& raster = state().raster;
+    setCapability(GL_DEPTH_TEST, raster.depthTest);
+    setCapability(GL_CULL_FACE, raster.faceCulling);
+    setCapability(GL_BLEND, raster.blending);
+    setCapability(GL_SCISSOR_TEST, raster.scissorTest);
+    setCapability(GL_SAMPLE_ALPHA_TO_COVERAGE, raster.alphaToCoverage);
+    setCapability(GL_DEPTH_CLAMP, raster.depthClamp);
+    setCapability(GL_POLYGON_OFFSET_FILL, raster.offsetFill);
+    setCapability(GL_POLYGON_OFFSET_LINE, raster.offsetLine);
+    setCapability(GL_POLYGON_OFFSET_POINT, raster.offsetPoint);
+    const std::array<bool, 4>& mask = raster.colorMask;
+    VKM_OPENGL_CHECK(glColorMask(mask[0], mask[1], mask[2], mask[3]));
+    VKM_OPENGL_CHECK(glDepthMask(raster.depthWrite));
+    VKM_OPENGL_CHECK(glDepthFunc(raster.depthFunc));
+    VKM_OPENGL_CHECK(glCullFace(raster.cullFace));
+    VKM_OPENGL_CHECK(glFrontFace(raster.frontFace));
+    VKM_OPENGL_CHECK(glBlendFunc(raster.blendSrc, raster.blendDst));
+    VKM_OPENGL_CHECK(glPolygonMode(GL_FRONT_AND_BACK, raster.polygonMode));
+    VKM_OPENGL_CHECK(glPolygonOffset(raster.offsetFactor, raster.offsetUnits));
+
+    VKM_OPENGL_CHECK(glBindVertexArray(state().array));
+    VKM_OPENGL_CHECK(glUseProgram(state().program));
+    VKM_OPENGL_CHECK(glBindFramebuffer(GL_FRAMEBUFFER, state().framebuffer));
+    VKM_OPENGL_CHECK(glBindBuffer(GL_DRAW_INDIRECT_BUFFER, state().indirect));
+}
+
 template <typename Matches>
 void forgetAttached(Matches matches) {
     std::vector<State::Attached>& attached = state().attached;
@@ -70,7 +97,12 @@ void resetState() {
     state().longestLabel  = queryLongestLabel();
     state().colorPoints   = queryColorPoints();
     state().timerMask     = queryTimerMask();
-    state().units.fill(GLuint{0});
+    sendRecord();
+}
+
+void setCapability(GLenum capability, bool enable) {
+    if (enable) VKM_OPENGL_CHECK(glEnable(capability));
+    else        VKM_OPENGL_CHECK(glDisable(capability));
 }
 
 void bindTextureUnit(uint32_t unit, GLuint texture) {

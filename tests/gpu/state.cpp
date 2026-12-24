@@ -1,5 +1,7 @@
 // What the setters of the drawing state, and a framebuffer's clears and blits, change in GL.
 
+#include <EGL/egl.h>
+
 #include <array>
 #include <cstdint>
 #include <functional>
@@ -10,6 +12,7 @@
 
 #include "vkm_opengl/core/context.h"
 #include "vkm_opengl/core/gl.h"
+#include "vkm_opengl/core/load.h"
 #include "vkm_opengl/shader/shader.h"
 #include "vkm_opengl/target/frame_buffer.h"
 #include "vkm_opengl/texture/multisample_texture.h"
@@ -289,6 +292,47 @@ TEST("a new context starts with nothing remembered from the old one") {
     Vkm::OpenGLTest::requireNewContext();
     setBlending(true);
     CHECK(glIsEnabled(GL_BLEND) == GL_TRUE);
+}
+
+TEST("load() sets the drawing state of a context that was drawn in before to OpenGL's initial values") {
+    Vkm::OpenGLTest::requireContext();
+    const GLenum capabilities[] = {
+        GL_DEPTH_TEST,
+        GL_CULL_FACE,
+        GL_BLEND,
+        GL_SCISSOR_TEST,
+        GL_SAMPLE_ALPHA_TO_COVERAGE,
+        GL_DEPTH_CLAMP,
+        GL_POLYGON_OFFSET_FILL,
+        GL_POLYGON_OFFSET_LINE,
+        GL_POLYGON_OFFSET_POINT,
+    };
+    // Set without the library's knowledge.
+    for (const GLenum capability : capabilities) glEnable(capability);
+    glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+    glDepthMask(GL_FALSE);
+    glDepthFunc(GL_GEQUAL);
+    glCullFace(GL_FRONT);
+    glFrontFace(GL_CW);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
+    glPolygonOffset(1.0f, 2.0f);
+    REQUIRE(glGetError() == GL_NO_ERROR);
+
+    REQUIRE(load(eglGetProcAddress).ok);
+    for (const GLenum capability : capabilities) CHECK(glIsEnabled(capability) == GL_FALSE);
+    GLboolean mask[4] = {};
+    glGetBooleanv(GL_COLOR_WRITEMASK, mask);
+    for (const GLboolean written : mask) CHECK(written == GL_TRUE);
+    CHECK(integerOf(GL_DEPTH_WRITEMASK) == GL_TRUE);
+    CHECK(integerOf(GL_DEPTH_FUNC) == GL_LESS);
+    CHECK(integerOf(GL_CULL_FACE_MODE) == GL_BACK);
+    CHECK(integerOf(GL_FRONT_FACE) == GL_CCW);
+    CHECK(integerOf(GL_BLEND_SRC_RGB) == GL_ONE);
+    CHECK(integerOf(GL_BLEND_DST_RGB) == GL_ZERO);
+    CHECK(polygonMode() == GL_FILL);
+    CHECK(floatOf(GL_POLYGON_OFFSET_FACTOR) == 0.0f);
+    CHECK(floatOf(GL_POLYGON_OFFSET_UNITS) == 0.0f);
 }
 
 TEST("integer() gives the driver's limits as OpenGL itself gives them") {
