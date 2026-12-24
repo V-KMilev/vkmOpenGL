@@ -539,11 +539,11 @@ TEST("a uniform is sent again after a reload, even with the same value") {
     const fs::path shaders = scratch() / "shaders";
     setShaderSources({shaders, {}, {}});
     ComputeShader shader = programOf("uniforms", UNIFORMS);
-    CHECK(reloadChangedShaders() == 0u);
+    CHECK(reloadChangedShaders(lookAtShaderFiles()) == 0u);
     shader.setUniform1f("f", 5.0f);
 
     writeCompute(shaders / "uniforms", UNIFORMS);
-    REQUIRE(reloadChangedShaders() == 1u);
+    REQUIRE(reloadChangedShaders(lookAtShaderFiles()) == 1u);
     CHECK(floatsOf(shader, "f", 1) == std::vector<float>{0.0f});
     shader.setUniform1f("f", 5.0f);
     CHECK(floatsOf(shader, "f", 1) == std::vector<float>{5.0f});
@@ -622,16 +622,16 @@ TEST("a reload that does not compile keeps the last good program until one does"
     setShaderSources({shaders, {}, {}});
     const ComputeShader shader("reloaded");
     const uint32_t first = shader.id();
-    CHECK(reloadChangedShaders() == 0u);
+    CHECK(reloadChangedShaders(lookAtShaderFiles()) == 0u);
 
     writeCompute(shaders / "reloaded", BROKEN);
-    CHECK(reloadChangedShaders() == 0u);
+    CHECK(reloadChangedShaders(lookAtShaderFiles()) == 0u);
     CHECK(shader.id() == first);
     CHECK(Vkm::Test::countInLog("keeping the previous program") == 1);
     shader.dispatch(1);
 
     writeCompute(shaders / "reloaded", WORKS);
-    CHECK(reloadChangedShaders() == 1u);
+    CHECK(reloadChangedShaders(lookAtShaderFiles()) == 1u);
     CHECK(shader.id() != first);
     shader.dispatch(1);
     CHECK(glIsProgram(first) == GL_FALSE);
@@ -668,10 +668,10 @@ TEST("a reload rebuilds only the programs that read the changed file") {
     const ComputeShader shader("sky");
     const ComputeShader other = programOf("other", WORKS);
     const uint32_t first = other.id();
-    CHECK(reloadChangedShaders() == 0u);
+    CHECK(reloadChangedShaders(lookAtShaderFiles()) == 0u);
 
     writeNewer(shaders / "include" / "body.glsl", "void main() { }\n");
-    CHECK(reloadChangedShaders() == 1u);
+    CHECK(reloadChangedShaders(lookAtShaderFiles()) == 1u);
     CHECK(other.id() == first);
 }
 
@@ -683,10 +683,10 @@ TEST("a new file that takes the place of a shared include rebuilds the program")
     setShaderSources({shaders, "include", {}});
     const ComputeShader shader("sky");
     const ComputeShader other = programOf("other", WORKS);
-    CHECK(reloadChangedShaders() == 0u);
+    CHECK(reloadChangedShaders(lookAtShaderFiles()) == 0u);
 
     writeNewer(shaders / "sky" / "body.glsl", "void main() { }\n");
-    CHECK(reloadChangedShaders() == 1u);
+    CHECK(reloadChangedShaders(lookAtShaderFiles()) == 1u);
 }
 
 TEST("a program with a missing include is rebuilt once the file is written") {
@@ -695,10 +695,10 @@ TEST("a program with a missing include is rebuilt once the file is written") {
     setShaderSources({shaders, "include", {}});
     const ComputeShader shader = programOf("sky", WORKS);
     const ComputeShader other  = programOf("other", WORKS);
-    CHECK(reloadChangedShaders() == 0u);
+    CHECK(reloadChangedShaders(lookAtShaderFiles()) == 0u);
 
     writeCompute(shaders / "sky", "layout(local_size_x = 1) in;\n#include \"body.glsl\"\n");
-    CHECK(reloadChangedShaders() == 0u);
+    CHECK(reloadChangedShaders(lookAtShaderFiles()) == 0u);
     writeNewer(shaders / "include" / "body.glsl", "void main() {}\n");
-    CHECK(reloadChangedShaders() == 1u);
+    CHECK(reloadChangedShaders(lookAtShaderFiles()) == 1u);
 }

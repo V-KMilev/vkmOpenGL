@@ -1,10 +1,13 @@
 #pragma once
 
 #include <cstdint>
+#include <filesystem>
+#include <string>
+#include <unordered_map>
 
 namespace Vkm::OpenGL {
 
-// A shader that holds a program is live from its construction to its destruction. These functions run on the context's thread alone.
+// A shader that holds a program is live from its construction to its destruction. These functions run on the context's thread, and lookAtShaderFiles() on any.
 //
 // To build shaders while a loading screen is drawn:
 //
@@ -57,15 +60,31 @@ bool startNextShader();
  */
 bool checkNextShader();
 
+/// What lookAtShaderFiles() found, for reloadChangedShaders() to compare.
+struct ShaderFiles {
+    std::string                                                      root;    ///< The folder it looked in, as setShaderSources() gave it.
+    std::unordered_map<std::string, std::filesystem::file_time_type> writes;  ///< When each file under the root was last written, by path. Empty when there is no root, or when the look was cut short.
+};
+
 /**
- * @brief Rebuild each live shader that read a file that changed, or whose folder holds one, since the last call.
+ * @brief Look up when each file under the root that setShaderSources() gave was last written.
  *
- * A file has changed when it was written, added or removed. Each call looks at every file under the root that setShaderSources() gave, on the calling thread. The first call that finds files there only notes them.
+ * It asks the disk about every file there, which can take longer than a frame has to spare. It makes no OpenGL call and touches no shader, so any thread may call it, but not while setShaderSources() runs.
+ *
+ * @return What it found.
+ */
+ShaderFiles lookAtShaderFiles();
+
+/**
+ * @brief Rebuild each live shader that read a file that changed, or whose folder holds one, since the look before.
+ *
+ * A file has changed when it was written, added or removed. The first look that finds files under a root is only noted.
  *
  * A shader that no longer compiles keeps its program, and the error is logged. The uniforms of a rebuilt program are back at their initial values: set them again.
  *
+ * @param now The latest look. A host with no other thread to look on passes lookAtShaderFiles() itself.
  * @return How many shaders were rebuilt.
  */
-uint32_t reloadChangedShaders();
+uint32_t reloadChangedShaders(ShaderFiles now);
 
 } // namespace Vkm::OpenGL

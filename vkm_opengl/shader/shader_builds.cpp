@@ -8,7 +8,6 @@
 #include <string>
 #include <system_error>
 #include <thread>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -33,16 +32,11 @@ std::vector<ShaderBase*>& liveShaders() {
     return s_shaders;
 }
 
-using Writes = std::unordered_map<std::string, std::filesystem::file_time_type>;
+using Writes = decltype(ShaderFiles::writes);
 
-struct Walk {
-    std::string root;
-    Writes      writes;
-};
-
-Walk& lastWalk() {
-    static Walk s_walk;
-    return s_walk;
+ShaderFiles& lastLook() {
+    static ShaderFiles s_look;
+    return s_look;
 }
 
 Writes writesUnder(const std::string& directory) {
@@ -147,17 +141,21 @@ bool checkNextShader() {
     return false;
 }
 
-uint32_t reloadChangedShaders() {
-    const std::string root = shaderSources().root.string();
-    if (root.empty()) return 0;
-    Writes now = writesUnder(root);
-    if (now.empty()) return 0;
+ShaderFiles lookAtShaderFiles() {
+    ShaderFiles found;
+    found.root = shaderSources().root.string();
+    if (!found.root.empty()) found.writes = writesUnder(found.root);
+    return found;
+}
 
-    Walk& last = lastWalk();
-    const Writes before = std::exchange(last.writes, std::move(now));
-    // With no earlier walk of this root there is nothing to compare to.
-    if (std::exchange(last.root, root) != root) return 0;
-    const std::vector<std::string> changed = changedFiles(before, last.writes);
+uint32_t reloadChangedShaders(ShaderFiles now) {
+    if (now.writes.empty()) return 0;
+
+    ShaderFiles& last = lastLook();
+    const ShaderFiles before = std::exchange(last, std::move(now));
+    // With no earlier look at this root there is nothing to compare to.
+    if (before.root != last.root) return 0;
+    const std::vector<std::string> changed = changedFiles(before.writes, last.writes);
     if (changed.empty()) return 0;
 
     uint32_t reloaded = 0;

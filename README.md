@@ -71,7 +71,7 @@ A program is a folder of stages. A graphics program has a `vertex.shader` and a 
 A `Shader` can also be given a list of defines, so that one folder builds several variants of a program.
 
 - **Parallel compiling:** after `compileInParallel()`, the driver compiles programs on threads of its own where it can. Each call of `startNextShader()` gives it one, and then each of `checkNextShader()` checks one, so that no frame waits for all of them. `shader/shader_builds.h` says in what order to call them.
-- **Hot reload:** `reloadChangedShaders()` rebuilds the programs whose files changed. A program that no longer compiles keeps its last good build, and the error is logged.
+- **Hot reload:** `reloadChangedShaders(lookAtShaderFiles())` rebuilds the programs whose files changed. The look makes no OpenGL call, so it can run on another thread. A program that no longer compiles keeps its last good build, and the error is logged.
 
 More: [shaders](docs/how-it-works.md#shaders), [what the driver compiles](docs/how-it-works.md#what-the-driver-compiles). `shader/shader_sources.h` lists what a shader file may hold.
 
@@ -125,7 +125,7 @@ A `FrameBuffer` holds the textures that a pass draws into, its attachments. `bin
 
 ## Rules that hold everywhere
 
-- **There is one context, and every call is made on its thread.** A program that moves to another context first destroys every object while the old one is current, and then calls `load()` again. `load()` refuses the new context while an object of the old one lives.
+- **There is one context, and every call is made on its thread,** except `lookAtShaderFiles()`, which makes no OpenGL call. A program that moves to another context first destroys every object while the old one is current, and then calls `load()` again. `load()` refuses the new context while an object of the old one lives.
 - **An object owns what it holds in OpenGL,** from its constructor to its destructor. To change its size or format, assign it a new one. An object made by default is empty until a real one is assigned to it, but a `FrameBuffer` made by default is the window's. Only a program changes in place, when it is reloaded, so ask for its `id()` each time instead of keeping it.
 - **`const` is about what an object holds on the GPU.** An upload, a clear, a copy into it or a uniform needs an object that is not `const`. A bind, a draw or a read does not.
 - **A call that a header rules out is the caller's error.** It is asserted, with the reason. Where asserts are off, the call does nothing, logs the same reason as an error, and returns what its header says. A constructor that is refused makes an empty object.
@@ -162,35 +162,35 @@ Asserts follow vkmLog's switch, `VKM_LOG_ASSERTS`, or the build type when that i
 
 Each header is under `vkm_opengl/`. The library's own headers are under `vkm_opengl/detail/`, and no program includes them.
 
-| Header                          | What                                                                                              |
-|---------------------------------|---------------------------------------------------------------------------------------------------|
-| `core/load.h`                   | `load`, `Loaded`                                                                                  |
-| `core/gl.h`                     | OpenGL's own names, for your code                                                                 |
-| `core/version.h`                | `OPENGL_MAJOR`, `OPENGL_MINOR`, `GLSL_VERSION`: the OpenGL that the library needs                 |
-| `core/context.h`                | The drawing state, `integer`, `versionString`, `rendererString`, `memoryBarrier`                  |
-| `core/debug.h`                  | `enableGLDebugLogging`                                                                            |
-| `core/object.h`                 | `Object`, the base of every class that owns an OpenGL object                                      |
-| `shader/shader_sources.h`       | `setShaderSources`, `ShaderSources`, and what a shader file may hold                              |
-| `shader/shader.h`               | `Shader`                                                                                          |
-| `shader/compute_shader.h`       | `ComputeShader`                                                                                   |
-| `shader/shader_base.h`          | `ShaderBase`: what the two share, which is the uniforms                                           |
-| `shader/shader_builds.h`        | `compileInParallel`, `countShaders`, `startNextShader`, `checkNextShader`, `reloadChangedShaders` |
-| `texture/texture.h`             | `Texture`, `TextureShape`, `TextureRegion`, `mipCount`                                            |
-| `texture/multisample_texture.h` | `MultisampleTexture`                                                                              |
-| `texture/texture_view.h`        | `TextureView`                                                                                     |
-| `texture/sampling.h`            | `Sampling`, `maxSupportedAnisotropy`                                                              |
-| `texture/sampler.h`             | `Sampler`                                                                                         |
-| `texture/cube_faces.h`          | `cubeFaceView`                                                                                    |
-| `buffer/buffer.h`               | `Buffer`, `BufferSpan`, `bindRange`, `grownTo`                                                    |
-| `buffer/block.h`                | `Block`                                                                                           |
-| `buffer/stream_ring.h`          | `StreamRing`, `DeviceStream`                                                                      |
-| `buffer/fence.h`                | `Fence`                                                                                           |
-| `buffer/readback_buffer.h`      | `ReadbackBuffer`                                                                                  |
-| `buffer/timer_ring.h`           | `TimerRing`                                                                                       |
-| `buffer/gpu_clock.h`            | `GpuClock`                                                                                        |
-| `buffer/in_use_ring.h`          | `InUseRing`                                                                                       |
-| `vertex/vertex_array.h`         | `VertexArray`, `AttributeKind`, `DrawElementsIndirectCommand`                                     |
-| `target/frame_buffer.h`         | `FrameBuffer`                                                                                     |
+| Header                          | What                                                                                                                   |
+|---------------------------------|------------------------------------------------------------------------------------------------------------------------|
+| `core/load.h`                   | `load`, `Loaded`                                                                                                       |
+| `core/gl.h`                     | OpenGL's own names, for your code                                                                                      |
+| `core/version.h`                | `OPENGL_MAJOR`, `OPENGL_MINOR`, `GLSL_VERSION`: the OpenGL that the library needs                                      |
+| `core/context.h`                | The drawing state, `integer`, `versionString`, `rendererString`, `memoryBarrier`                                       |
+| `core/debug.h`                  | `enableGLDebugLogging`                                                                                                 |
+| `core/object.h`                 | `Object`, the base of every class that owns an OpenGL object                                                           |
+| `shader/shader_sources.h`       | `setShaderSources`, `ShaderSources`, and what a shader file may hold                                                   |
+| `shader/shader.h`               | `Shader`                                                                                                               |
+| `shader/compute_shader.h`       | `ComputeShader`                                                                                                        |
+| `shader/shader_base.h`          | `ShaderBase`: what the two share, which is the uniforms                                                                |
+| `shader/shader_builds.h`        | `compileInParallel`, `countShaders`, `startNextShader`, `checkNextShader`, `lookAtShaderFiles`, `reloadChangedShaders` |
+| `texture/texture.h`             | `Texture`, `TextureShape`, `TextureRegion`, `mipCount`                                                                 |
+| `texture/multisample_texture.h` | `MultisampleTexture`                                                                                                   |
+| `texture/texture_view.h`        | `TextureView`                                                                                                          |
+| `texture/sampling.h`            | `Sampling`, `maxSupportedAnisotropy`                                                                                   |
+| `texture/sampler.h`             | `Sampler`                                                                                                              |
+| `texture/cube_faces.h`          | `cubeFaceView`                                                                                                         |
+| `buffer/buffer.h`               | `Buffer`, `BufferSpan`, `bindRange`, `grownTo`                                                                         |
+| `buffer/block.h`                | `Block`                                                                                                                |
+| `buffer/stream_ring.h`          | `StreamRing`, `DeviceStream`                                                                                           |
+| `buffer/fence.h`                | `Fence`                                                                                                                |
+| `buffer/readback_buffer.h`      | `ReadbackBuffer`                                                                                                       |
+| `buffer/timer_ring.h`           | `TimerRing`                                                                                                            |
+| `buffer/gpu_clock.h`            | `GpuClock`                                                                                                             |
+| `buffer/in_use_ring.h`          | `InUseRing`                                                                                                            |
+| `vertex/vertex_array.h`         | `VertexArray`, `AttributeKind`, `DrawElementsIndirectCommand`                                                          |
+| `target/frame_buffer.h`         | `FrameBuffer`                                                                                                          |
 
 ## Tests
 

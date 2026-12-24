@@ -1,9 +1,10 @@
-// Shaders with no GL context: what the preprocessor writes and refuses, and the walk of a reload.
+// Shaders with no GL context: what the preprocessor writes and refuses, and a reload's look at the files.
 
 #include <chrono>
 #include <cstdint>
 #include <exception>
 #include <filesystem>
+#include <future>
 #include <sstream>
 #include <string>
 #include <system_error>
@@ -33,7 +34,9 @@ namespace {
 
 namespace fs = std::filesystem;
 
+using Vkm::OpenGL::lookAtShaderFiles;
 using Vkm::OpenGL::preprocessShaderSource;
+using Vkm::OpenGL::reloadChangedShaders;
 using Vkm::OpenGL::setShaderSources;
 using Vkm::Test::scratch;
 using Vkm::Test::writeText;
@@ -516,13 +519,13 @@ TEST("a quote is allowed in a comment or an #include's path and throws anywhere 
 TEST("the log line of a reload has the library's name and the SHADER category") {
     writeText(scratch() / "shaders" / "old.glsl", "int x;\n");
 
-    // The first poll only notes where it starts. No shader is live to rebuild.
+    // The first look is only noted. No shader is live to rebuild.
     setShaderSources({scratch() / "shaders", {}, {}});
-    CHECK(Vkm::OpenGL::reloadChangedShaders() == 0u);
+    CHECK(reloadChangedShaders(lookAtShaderFiles()) == 0u);
     writeText(scratch() / "shaders" / "new.glsl", "int x;\n");
     const fs::file_time_type later = fs::file_time_type::clock::now() + std::chrono::hours(1);
     fs::last_write_time(scratch() / "shaders" / "new.glsl", later);
-    CHECK(Vkm::OpenGL::reloadChangedShaders() == 0u);
+    CHECK(reloadChangedShaders(lookAtShaderFiles()) == 0u);
 
     std::istringstream log(Vkm::Test::logText());
     int lines   = 0;
@@ -562,9 +565,9 @@ TEST("a reload skips a folder that it may not read and still sees a change besid
     }
 
     setShaderSources({shaders, {}, {}});
-    const std::string first = thrown([] { Vkm::OpenGL::reloadChangedShaders(); });
+    const std::string first = thrown([] { reloadChangedShaders(lookAtShaderFiles()); });
     fs::last_write_time(shaders / "seen.glsl", fs::file_time_type::clock::now() + std::chrono::hours(1));
-    const std::string later = thrown([] { Vkm::OpenGL::reloadChangedShaders(); });
+    const std::string later = thrown([] { reloadChangedShaders(lookAtShaderFiles()); });
     fs::permissions(locked, fs::perms::owner_all);
     CHECK(first.empty());
     CHECK(later.empty());
@@ -577,17 +580,32 @@ TEST("a file written while another root was set does not count as changed") {
     writeText(first / "a.glsl", "int a;\n");
     writeText(second / "b.glsl", "int b;\n");
     setShaderSources({first, {}, {}});
-    CHECK(Vkm::OpenGL::reloadChangedShaders() == 0u);
+    CHECK(reloadChangedShaders(lookAtShaderFiles()) == 0u);
     setShaderSources({second, {}, {}});
-    CHECK(Vkm::OpenGL::reloadChangedShaders() == 0u);
+    CHECK(reloadChangedShaders(lookAtShaderFiles()) == 0u);
     const fs::file_time_type later = fs::file_time_type::clock::now() + std::chrono::hours(1);
     fs::last_write_time(first / "a.glsl", later);
 
     setShaderSources({first, {}, {}});
-    CHECK(Vkm::OpenGL::reloadChangedShaders() == 0u);
+    CHECK(reloadChangedShaders(lookAtShaderFiles()) == 0u);
     CHECK(Vkm::Test::logText().empty());
     fs::last_write_time(first / "a.glsl", later + std::chrono::hours(1));
-    CHECK(Vkm::OpenGL::reloadChangedShaders() == 0u);
+    CHECK(reloadChangedShaders(lookAtShaderFiles()) == 0u);
+    CHECK(Vkm::Test::countInLog("Reloaded 0 shader") == 1);
+}
+
+TEST("a look made on another thread is compared when it is handed over, and a file written since is left to the next look") {
+    const fs::path file = scratch() / "shaders" / "a.glsl";
+    writeText(file, "int a;\n");
+    setShaderSources({file.parent_path(), {}, {}});
+    const auto lookElsewhere = [] { return std::async(std::launch::async, lookAtShaderFiles).get(); };
+    CHECK(reloadChangedShaders(lookElsewhere()) == 0u);
+
+    const Vkm::OpenGL::ShaderFiles seen = lookElsewhere();
+    fs::last_write_time(file, fs::file_time_type::clock::now() + std::chrono::hours(1));
+    CHECK(reloadChangedShaders(seen) == 0u);
+    CHECK(Vkm::Test::logText().empty());
+    CHECK(reloadChangedShaders(lookElsewhere()) == 0u);
     CHECK(Vkm::Test::countInLog("Reloaded 0 shader") == 1);
 }
 

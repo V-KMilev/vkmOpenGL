@@ -12,9 +12,11 @@
 
 #include "vkm_opengl/core/gl.h"
 #include "vkm_opengl/core/object.h"
-#include "vkm_opengl/shader/shader_builds.h"
 
 namespace Vkm::OpenGL {
+
+struct ShaderCount;
+struct ShaderFiles;
 
 /**
  * @brief A program built from a folder of shader stages, with its uniforms set by name.
@@ -102,7 +104,7 @@ class ShaderBase : public Object {
         friend ShaderCount countShaders();
         friend bool startNextShader();
         friend bool checkNextShader();
-        friend uint32_t reloadChangedShaders();
+        friend uint32_t reloadChangedShaders(ShaderFiles now);
 
         /**
          * @brief Whether the driver is compiling or linking it now.
@@ -142,7 +144,7 @@ class ShaderBase : public Object {
          *
          * It may be a stage the program lacked, or an include that is now found first.
          *
-         * @param changed The files written, added or removed since the last poll, as canonical paths.
+         * @param changed The files written, added or removed since the look before, as canonical paths.
          */
         bool dependsOn(const std::vector<std::string>& changed) const;
 

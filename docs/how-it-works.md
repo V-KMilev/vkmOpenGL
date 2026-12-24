@@ -69,6 +69,7 @@ The settings for copying pixels fall under the same rule. The library counts on 
 - Each program notes the files that its last build read: its stages and every include. So saving one shader rebuilds only the programs that read it, not all of them, each of which would hold up the frame.
 - A file that changes in a program's own folder rebuilds that program too, even if it was not read before. It may be a stage that the program lacked, or an include that is now found before the one in the include folder.
 - A build that fails notes what it read too, and the include that it could not open. So the fix is seen whichever file it is made in.
+- The look at the files is a call of its own, `lookAtShaderFiles()`, because asking the disk about every file can take longer than a frame has to spare. It makes no OpenGL call, so a host can run it on a thread that it has, and then give what it found to `reloadChangedShaders()` on the context's thread. The library starts no thread for it, because one that a DLL starts can hang a Windows program as it ends.
 
 ## What the driver compiles
 
