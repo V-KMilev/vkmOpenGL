@@ -206,4 +206,11 @@ std::string rendererString();
  */
 void memoryBarrier(GLbitfield barriers);
 
+/**
+ * @brief Send the commands issued so far to the GPU, and wait for none of them (glFlush).
+ *
+ * A driver may keep commands back until it has more of them.
+ */
+void flush();
+
 } // namespace Vkm::OpenGL

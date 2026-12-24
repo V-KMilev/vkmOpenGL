@@ -167,7 +167,7 @@ Each header is under `vkm_opengl/`. The library's own headers are under `vkm_ope
 | `core/load.h`                   | `load`, `Loaded`                                                                                                       |
 | `core/gl.h`                     | OpenGL's own names, for your code                                                                                      |
 | `core/version.h`                | `OPENGL_MAJOR`, `OPENGL_MINOR`, `GLSL_VERSION`: the OpenGL that the library needs                                      |
-| `core/context.h`                | The drawing state, `integer`, `versionString`, `rendererString`, `memoryBarrier`                                       |
+| `core/context.h`                | The drawing state, `integer`, `versionString`, `rendererString`, `memoryBarrier`, `flush`                              |
 | `core/debug.h`                  | `enableGLDebugLogging`                                                                                                 |
 | `core/object.h`                 | `Object`, the base of every class that owns an OpenGL object                                                           |
 | `shader/shader_sources.h`       | `setShaderSources`, `ShaderSources`, and what a shader file may hold                                                   |

@@ -238,4 +238,8 @@ void memoryBarrier(GLbitfield barriers) {
     VKM_OPENGL_CHECK(glMemoryBarrier(barriers));
 }
 
+void flush() {
+    VKM_OPENGL_CHECK(glFlush());
+}
+
 } // namespace Vkm::OpenGL

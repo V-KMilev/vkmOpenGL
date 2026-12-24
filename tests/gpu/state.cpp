@@ -10,6 +10,7 @@
 
 #include <glm/glm.hpp>
 
+#include "vkm_opengl/buffer/buffer.h"
 #include "vkm_opengl/core/context.h"
 #include "vkm_opengl/core/gl.h"
 #include "vkm_opengl/core/load.h"
@@ -369,6 +370,20 @@ TEST("versionString() and rendererString() give what the driver says, and nothin
     Vkm::OpenGLTest::dropContext();
     CHECK(versionString().empty());
     CHECK(rendererString().empty());
+}
+
+TEST("flush() sends what was issued to the GPU, which then does it with no other call") {
+    Vkm::OpenGLTest::requireContext();
+    constexpr GLbitfield MAPPING = GL_MAP_READ_BIT | GL_MAP_PERSISTENT_BIT | GL_MAP_COHERENT_BIT;
+    const uint32_t sent = 7;
+    const uint32_t none = 0;
+    const Buffer source("source", sizeof(sent), &sent, 0);
+    Buffer target("target", sizeof(none), &none, MAPPING);
+    // Read from memory, because a question to OpenGL may send the commands itself.
+    const auto* seen = static_cast<const volatile uint32_t*>(glMapNamedBufferRange(target.id(), 0, sizeof(none), MAPPING));
+    target.copyFrom(source.span());
+    flush();
+    WAIT_FOR(*seen == sent);
 }
 
 TEST("setPolygonOffset() refuses a mode that OpenGL does not have and sets nothing") {
