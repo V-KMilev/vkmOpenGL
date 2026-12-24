@@ -44,13 +44,14 @@ Sampling trilinear(float anisotropy) {
 } // namespace
 
 TEST("integer() refuses a name that it does not take and does not ask the driver") {
-    // Lists of formats and of multisample modes, a limit that integer() does not take, and a name that GL does not have.
+    // Lists of formats and of multisample modes, the viewport, a limit that integer() does not take, and a name that GL does not have.
     const GLenum refused[] = {
         GL_COMPRESSED_TEXTURE_FORMATS,
         GL_PROGRAM_BINARY_FORMATS,
         GL_SHADER_BINARY_FORMATS,
         SUPPORTED_MULTISAMPLE_MODES_AMD,
         MULTISAMPLE_COVERAGE_MODES_NV,
+        GL_VIEWPORT,
         GL_MAX_3D_TEXTURE_SIZE,
         0xFFFF,
     };
@@ -63,8 +64,9 @@ TEST("integer() refuses a name that it does not take and does not ask the driver
         CHECK(ended == REFUSED);
     }
     const std::string said = ") asks for a name it does not take";
-    for (const char* asked : {"0x86a3", "0x87ff", "0x8df8", "0x91b7", "0x8e12", "0x8073", "0xffff"}) {
-        CHECK(Vkm::Test::countInLog("integer(" + std::string(asked) + said) == 1);
+    const char* asked[]    = {"0x86a3", "0x87ff", "0x8df8", "0x91b7", "0x8e12", "0xba2", "0x8073", "0xffff"};
+    for (const char* name : asked) {
+        CHECK(Vkm::Test::countInLog("integer(" + std::string(name) + said) == 1);
     }
 }
 

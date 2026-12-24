@@ -30,7 +30,7 @@ using Vkm::OpenGLTest::REFUSED;
 namespace {
 
 GLint integerOf(GLenum name) {
-    GLint value = 0;
+    GLint value = -1;  // Stays so for a name that GL does not take.
     glGetIntegerv(name, &value);
     return value;
 }
@@ -352,11 +352,10 @@ TEST("integer() gives the driver's limits as OpenGL itself gives them") {
     };
     for (const GLenum limit : limits) {
         const GLint value = integerOf(limit);
-        CHECK(value > 0);
+        // A driver may give a stage no storage block.
+        CHECK(value >= 0);
         CHECK(integer(limit) == value);
     }
-    setViewport(5, 6, 7, 8);
-    CHECK(integer(GL_VIEWPORT) == 5);
 }
 
 TEST("versionString() and rendererString() give what the driver says, and nothing without a context") {

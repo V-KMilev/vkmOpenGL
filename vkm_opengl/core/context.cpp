@@ -14,31 +14,19 @@ namespace Vkm::OpenGL {
 
 namespace {
 
-struct Answered {
-    GLenum name   = GL_NONE;  ///< One that integer() takes.
-    size_t values = 0;        ///< How many GL writes for it.
-};
-
-constexpr std::array<Answered, 12> ANSWERED = {{
-    {GL_MAX_TEXTURE_SIZE, 1},
-    {GL_MAX_TEXTURE_IMAGE_UNITS, 1},
-    {GL_MAX_VERTEX_TEXTURE_IMAGE_UNITS, 1},
-    {GL_MAX_COMPUTE_TEXTURE_IMAGE_UNITS, 1},
-    {GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS, 1},
-    {GL_MAX_VERTEX_SHADER_STORAGE_BLOCKS, 1},
-    {GL_MAX_FRAGMENT_SHADER_STORAGE_BLOCKS, 1},
-    {GL_MAX_COMPUTE_SHADER_STORAGE_BLOCKS, 1},
-    {GL_MAX_COMBINED_SHADER_STORAGE_BLOCKS, 1},
-    {GL_MAX_COLOR_TEXTURE_SAMPLES, 1},
-    {GL_MAX_DEPTH_TEXTURE_SAMPLES, 1},
-    {GL_VIEWPORT, 4},
-}};
-
-constexpr size_t mostValues() {
-    size_t most = 0;
-    for (const Answered& answered : ANSWERED) most = std::max(most, answered.values);
-    return most;
-}
+constexpr std::array<GLenum, 11> ANSWERED = {
+    GL_MAX_TEXTURE_SIZE,
+    GL_MAX_TEXTURE_IMAGE_UNITS,
+    GL_MAX_VERTEX_TEXTURE_IMAGE_UNITS,
+    GL_MAX_COMPUTE_TEXTURE_IMAGE_UNITS,
+    GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS,
+    GL_MAX_VERTEX_SHADER_STORAGE_BLOCKS,
+    GL_MAX_FRAGMENT_SHADER_STORAGE_BLOCKS,
+    GL_MAX_COMPUTE_SHADER_STORAGE_BLOCKS,
+    GL_MAX_COMBINED_SHADER_STORAGE_BLOCKS,
+    GL_MAX_COLOR_TEXTURE_SAMPLES,
+    GL_MAX_DEPTH_TEXTURE_SAMPLES,
+};  ///< What integer() takes.
 
 void toggle(bool& cached, GLenum capability, bool enable) {
     if (cached == enable) return;
@@ -227,12 +215,11 @@ void setDefaultState(GLenum depthFunc, GLenum cullFace) {
 }
 
 int32_t integer(GLenum name) {
-    const auto taken = [name](const Answered& answered) { return answered.name == name; };
-    const bool held = std::any_of(ANSWERED.begin(), ANSWERED.end(), taken);
+    const bool held = std::find(ANSWERED.begin(), ANSWERED.end(), name) != ANSWERED.end();
     if (!VKM_GUARD(held, "integer(0x%x) asks for a name it does not take", name)) return 0;
-    std::array<GLint, mostValues()> values = {};
-    VKM_OPENGL_CHECK(glGetIntegerv(name, values.data()));
-    return values[0];
+    GLint value = 0;
+    VKM_OPENGL_CHECK(glGetIntegerv(name, &value));
+    return value;
 }
 
 std::string versionString() {
