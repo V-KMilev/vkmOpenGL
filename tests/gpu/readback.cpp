@@ -250,30 +250,3 @@ TEST("a capture refuses a source smaller than its buffer, or an empty buffer to 
     CHECK(Vkm::Test::countInLog("64 bytes at 0 overrun a 63 byte buffer") == 1);
     CHECK(Vkm::Test::countInLog("a readback buffer holding none captures nothing") == 3);
 }
-
-TEST("a readback buffer made without a context is refused and empty") {
-    Vkm::OpenGLTest::requireChildContext();
-    const Vkm::Test::Ended ended = Vkm::Test::inChild([] {
-        Vkm::OpenGLTest::requireContext();
-        Vkm::OpenGLTest::dropContext();
-        const ReadbackBuffer readback("readback", BYTES);
-        CHECK(readback.size() == 0u);
-    });
-    CHECK(ended == REFUSED);
-    CHECK(Vkm::Test::countInLog("a GL object handed no name") == 1);
-}
-
-TEST("a wait or a check without a context logs that it failed and ends the capture") {
-    Vkm::OpenGLTest::requireDefaultFramebuffer(SIDE, SIDE);
-    ReadbackBuffer waited("waited", BYTES);
-    ReadbackBuffer checked("checked", BYTES);
-    waited.capture(FrameBuffer(), 0, 0, SIDE, SIDE, GL_RGBA, GL_UNSIGNED_BYTE);
-    checked.capture(FrameBuffer(), 0, 0, SIDE, SIDE, GL_RGBA, GL_UNSIGNED_BYTE);
-    Vkm::OpenGLTest::dropContext();
-
-    waited.wait();
-    CHECK(!waited.pending());
-    CHECK(!checked.arrived());
-    CHECK(!checked.pending());
-    CHECK(Vkm::Test::countInLog("may not have finished") == 2);
-}

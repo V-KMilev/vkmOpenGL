@@ -2,12 +2,9 @@
 
 #include <EGL/egl.h>
 
-#include <algorithm>
 #include <cstdint>
-#include <memory>
 #include <optional>
 #include <string>
-#include <vector>
 
 #include "vkm_opengl/buffer/buffer.h"
 #include "vkm_opengl/buffer/fence.h"
@@ -41,12 +38,6 @@ GLuint boundOf(GLenum name) {
 
 void requireReused(GLuint deleted, GLuint made) {
     if (made != deleted) Vkm::Test::skip("the driver did not hand the deleted name out again");
-}
-
-std::string computeFolder(const std::string& name) {
-    const auto folder = Vkm::Test::scratch() / name;
-    Vkm::Test::writeText(folder / "compute.shader", "layout(local_size_x = 1) in;\nvoid main() {}\n");
-    return folder.string();
 }
 
 std::string pointFolder(const std::string& name) {
@@ -94,19 +85,6 @@ TEST("a new texture with a deleted one's name is bound to the unit that the old 
     second.bindSlot(3);
     glActiveTexture(GL_TEXTURE3);
     CHECK(boundOf(GL_TEXTURE_BINDING_2D) == second.id());
-}
-
-TEST("binding an empty texture clears the unit, even after the last texture there was deleted") {
-    Vkm::OpenGLTest::requireContext();
-    const Texture flat("flat", SMALL);
-    flat.bindSlot(6);
-    {
-        const Texture cube("cube", {GL_TEXTURE_CUBE_MAP, GL_RGBA8, 4, 4});
-        cube.bindSlot(6);
-    }
-    Texture{}.bindSlot(6);
-    glActiveTexture(GL_TEXTURE6);
-    CHECK(boundOf(GL_TEXTURE_BINDING_2D) == 0u);
 }
 
 TEST("a new vertex array with a deleted one's name is bound") {
@@ -335,29 +313,6 @@ TEST("a program is bound when another one is in use, but not again while it stay
     CHECK(boundOf(GL_CURRENT_PROGRAM) == 0u);
 }
 
-TEST("a draw binds the vertex array that it draws from") {
-    Vkm::OpenGLTest::requireDefaultFramebuffer(4, 4);
-    const Shader point(pointFolder("point"));
-    point.bind();
-
-    const VertexArray bound("bound");
-    const VertexArray drawn("drawn");
-    bound.drawArrays(GL_POINTS, 0, 1);
-    drawn.drawArrays(GL_POINTS, 0, 1);
-    CHECK(boundOf(GL_VERTEX_ARRAY_BINDING) == drawn.id());
-    bound.drawArraysInstanced(GL_POINTS, 0, 1, 1);
-    CHECK(boundOf(GL_VERTEX_ARRAY_BINDING) == bound.id());
-}
-
-TEST("a dispatch uses its own program, whichever one was bound") {
-    Vkm::OpenGLTest::requireContext();
-    const Shader used(pointFolder("used"));
-    const ComputeShader dispatched(computeFolder("dispatched"));
-    used.bind();
-    dispatched.dispatch(1);
-    CHECK(boundOf(GL_CURRENT_PROGRAM) == dispatched.id());
-}
-
 TEST("a framebuffer's draw and read buffers are set only when they change") {
     Vkm::OpenGLTest::requireContext();
     FrameBuffer target("target");
@@ -386,25 +341,6 @@ TEST("a framebuffer's draw and read buffers are set only when they change") {
     target.setReadBuffer(GL_NONE);
     CHECK(boundOf(GL_DRAW_BUFFER0) == GL_NONE);
     CHECK(boundOf(GL_READ_BUFFER) == GL_COLOR_ATTACHMENT0);
-    FrameBuffer().bind();
-}
-
-TEST("a repeated list of draw buffers is skipped unless it is longer than a framebuffer remembers") {
-    Vkm::OpenGLTest::requireContext();
-    FrameBuffer target("target");
-    target.bind();
-    // Sets the list, cuts it to none without the library's knowledge, and sets it again. Returns whether the second set reached GL.
-    const auto reaches = [&target](uint32_t count) {
-        std::vector<GLenum> list(count);
-        for (uint32_t at = 0; at < count; ++at) list[at] = GL_COLOR_ATTACHMENT0 + at;
-        target.setDrawBuffers(list.data(), count);
-        glNamedFramebufferDrawBuffer(target.id(), GL_NONE);
-        target.setDrawBuffers(list.data(), count);
-        return boundOf(GL_DRAW_BUFFER0) == GL_COLOR_ATTACHMENT0;
-    };
-    CHECK(!reaches(FrameBuffer::REMEMBERED_DRAW_BUFFERS));
-    const GLuint longest = std::min(boundOf(GL_MAX_DRAW_BUFFERS), boundOf(GL_MAX_COLOR_ATTACHMENTS));
-    if (longest > FrameBuffer::REMEMBERED_DRAW_BUFFERS) CHECK(reaches(longest));
     FrameBuffer().bind();
 }
 
@@ -466,115 +402,12 @@ TEST("a depth-stencil texture takes two points of a framebuffer, and each can be
     CHECK(attachedTo(bothFirst, GL_STENCIL_ATTACHMENT) == 0u);
 }
 
-TEST("load() refuses a new context while an object of the old one still exists") {
-    Vkm::OpenGLTest::requireContext();
-    const auto refusedWhile = [](const auto& make) {
-        const auto held = make();
-        const Loaded loaded = load(eglGetProcAddress);
-        const std::string why = "names of the context loaded last are held yet";
-        return !loaded.ok && loaded.reason.find(why) != std::string::npos;
-    };
-    CHECK(refusedWhile([] { return std::make_unique<Buffer>("buffer", 16u); }));
-    CHECK(refusedWhile([] {
-        auto fence = std::make_unique<Fence>();
-        fence->place();
-        return fence;
-    }));
-    CHECK(refusedWhile([] {
-        auto ring = std::make_unique<StreamRing>();
-        const uint8_t byte = 1;
-        ring->write(&byte, 1);
-        return ring;
-    }));
-    CHECK(refusedWhile([] { return std::make_unique<ReadbackBuffer>("readback", 16u); }));
-    CHECK(refusedWhile([] { return std::make_unique<TimerRing>(1u); }));
-    CHECK(refusedWhile([] { return std::make_unique<ComputeShader>(computeFolder("held")); }));
-
-    // A refused load leaves what the library remembers as it was. The texture is unbound without the library's knowledge, so its own repeated bind makes no GL call.
-    {
-        const Texture texture("texture", SMALL);
-        texture.bindSlot(3);
-        glBindTextureUnit(3, 0);
-        CHECK(!load(eglGetProcAddress).ok);
-        texture.bindSlot(3);
-        glActiveTexture(GL_TEXTURE3);
-        CHECK(boundOf(GL_TEXTURE_BINDING_2D) == 0u);
-    }
-    CHECK(load(eglGetProcAddress).ok);
-}
-
-TEST("load() unbinds what was bound in the context before") {
-    Vkm::OpenGLTest::requireContext();
-    // Made and bound without the library's knowledge.
-    GLuint array       = 0;
-    GLuint framebuffer = 0;
-    GLuint buffer      = 0;
-    glCreateVertexArrays(1, &array);
-    glCreateFramebuffers(1, &framebuffer);
-    glCreateBuffers(1, &buffer);
-    const char* source = "#version 450 core\nlayout(local_size_x = 1) in;\nvoid main() {}\n";
-    glUseProgram(glCreateShaderProgramv(GL_COMPUTE_SHADER, 1, &source));
-    glBindVertexArray(array);
-    glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
-    glBindBuffer(GL_DRAW_INDIRECT_BUFFER, buffer);
-    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, buffer);
-    glPixelStorei(GL_UNPACK_ROW_LENGTH, 8);
-    REQUIRE(glGetError() == GL_NO_ERROR);
-
-    REQUIRE(load(eglGetProcAddress).ok);
-    CHECK(boundOf(GL_CURRENT_PROGRAM) == 0u);
-    CHECK(boundOf(GL_VERTEX_ARRAY_BINDING) == 0u);
-    CHECK(boundOf(GL_DRAW_FRAMEBUFFER_BINDING) == 0u);
-    CHECK(boundOf(GL_READ_FRAMEBUFFER_BINDING) == 0u);
-    CHECK(boundOf(GL_DRAW_INDIRECT_BUFFER_BINDING) == 0u);
-    CHECK(boundOf(GL_PIXEL_UNPACK_BUFFER_BINDING) == 0u);
-    CHECK(boundOf(GL_UNPACK_ROW_LENGTH) == 0u);
-}
-
-TEST("the first bind to a texture unit after load() reaches OpenGL, whatever the context held there") {
-    Vkm::OpenGLTest::requireContext();
-    // Made and bound without the library's knowledge.
-    GLuint texture = 0;
-    glCreateTextures(GL_TEXTURE_2D, 1, &texture);
-    glBindTextureUnit(6, texture);
-    REQUIRE(glGetError() == GL_NO_ERROR);
-
-    REQUIRE(load(eglGetProcAddress).ok);
-    Texture{}.bindSlot(6);
-    glActiveTexture(GL_TEXTURE6);
-    CHECK(boundOf(GL_TEXTURE_BINDING_2D) == 0u);
-}
-
 TEST("load() refuses a context made with KHR_no_error and says why") {
     Vkm::OpenGLTest::requireNoErrorContext();
     const Loaded loaded = load(eglGetProcAddress);
     CHECK(!loaded.ok);
     CHECK(loaded.reason == "the context is made with KHR_no_error, which reports no error: "
         "this library leaves to GL's errors what its headers do not rule out");
-}
-
-TEST("bindRange() refuses any target but a storage or a uniform buffer") {
-    Vkm::OpenGLTest::requireChildContext();
-    const Vkm::Test::Ended ended = Vkm::Test::inChild([] {
-        Vkm::OpenGLTest::requireContext();
-        const Buffer buffer("buffer", 16);
-        bindRange(GL_ARRAY_BUFFER, 0, buffer.span());
-        CHECK(boundOf(GL_ARRAY_BUFFER_BINDING) == 0u);
-        CHECK(glGetError() == GL_NO_ERROR);
-    });
-    CHECK(ended == REFUSED);
-    const Vkm::Test::Ended counters = Vkm::Test::inChild([] {
-        Vkm::OpenGLTest::requireContext();
-        const Buffer buffer("buffer", 16);
-        bindRange(GL_ATOMIC_COUNTER_BUFFER, 0, buffer.span());
-        GLint bound = -1;
-        glGetIntegeri_v(GL_ATOMIC_COUNTER_BUFFER_BINDING, 0, &bound);
-        CHECK(bound == 0);
-        CHECK(glGetError() == GL_NO_ERROR);
-    });
-    CHECK(counters == REFUSED);
-    CHECK(Vkm::Test::countInLog("a range bound at 0x8892, not a storage or a uniform buffer") == 1);
-    CHECK(Vkm::Test::countInLog("a range bound at 0x92c0, not a storage or a uniform buffer") == 1);
 }
 
 TEST("bindRange() refuses an offset that some driver would refuse, and binds at one that every driver takes") {

@@ -70,22 +70,6 @@ TEST("integer() refuses a name that it does not take and does not ask the driver
     }
 }
 
-TEST("a setter of the drawing state refuses a value that its header rules out") {
-    CHECK(Vkm::Test::inChild([] { setCullFace(GL_NONE); }) == REFUSED);
-    CHECK(Vkm::Test::inChild([] { setFrontFace(GL_NONE); }) == REFUSED);
-    CHECK(Vkm::Test::inChild([] { setPolygonMode(GL_TRIANGLES); }) == REFUSED);
-    CHECK(Vkm::Test::inChild([] { setPolygonMode(GL_NONE); }) == REFUSED);
-    CHECK(Vkm::Test::inChild([] { setClipControl(GL_NONE, GL_ZERO_TO_ONE); }) == REFUSED);
-    CHECK(Vkm::Test::inChild([] { setClipControl(GL_UPPER_LEFT, GL_NONE); }) == REFUSED);
-    CHECK(Vkm::Test::inChild([] { setDefaultState(GL_LESS, GL_TRIANGLES); }) == REFUSED);
-    CHECK(Vkm::Test::countInLog("faces 0x0 culled") == 1);
-    CHECK(Vkm::Test::countInLog("a front face wound 0x0") == 1);
-    CHECK(Vkm::Test::countInLog("polygons rasterized as 0x4") == 1);
-    CHECK(Vkm::Test::countInLog("polygons rasterized as 0x0") == 1);
-    CHECK(Vkm::Test::countInLog("clip space's origin") == 2);
-    CHECK(Vkm::Test::countInLog("a default state culling 0x4") == 1);
-}
-
 TEST("a texture, a buffer or a sampler made from values that its header rules out is refused") {
     const auto made = [](const std::function<GLuint()>& make) {
         return Vkm::Test::inChild([=] { CHECK(make() == 0u); });

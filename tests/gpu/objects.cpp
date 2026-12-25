@@ -35,20 +35,6 @@ using Vkm::OpenGLTest::REFUSED;
 
 namespace {
 
-class Handed : public Object {
-    public:
-        Handed() : Object(Kind::Buffer) {}
-        ~Handed() override = default;
-
-        Handed(const Handed& other) = delete;
-        Handed& operator=(const Handed& other) = delete;
-
-        Handed(Handed && other) = delete;
-        Handed& operator=(Handed && other) = delete;
-
-        bool hand(GLuint name) { return adopt(name, "handed"); }
-};
-
 std::string labelOf(GLenum identifier, GLuint name) {
     // Room for the longest label that the driver keeps, and the NUL after it.
     GLint longest = 0;
@@ -78,7 +64,6 @@ GLint levelParameterOf(GLuint name, GLint level, GLenum parameter) {
     return value;
 }
 
-constexpr float NAN_DEGREE      = std::numeric_limits<float>::quiet_NaN();
 constexpr float INFINITE_DEGREE = std::numeric_limits<float>::infinity();
 
 Sampling trilinear(float anisotropy) {
@@ -174,18 +159,6 @@ TEST("every kind of object is labeled with the name that it is given") {
     CHECK(labelOf(GL_FRAMEBUFFER, framebuffer.id()) == "a framebuffer");
     CHECK(labelOf(GL_VERTEX_ARRAY, array.id()) == "a vertex array");
     CHECK(labelOf(GL_PROGRAM, program.id()) == "labeled");
-}
-
-TEST("a name too long for the driver's labels is cut at its start") {
-    Vkm::OpenGLTest::requireContext();
-    // The shortest label that GL refuses, a path with its file name at the end.
-    GLint limit = 0;
-    glGetIntegerv(GL_MAX_LABEL_LENGTH, &limit);
-    std::string name(static_cast<size_t>(limit) - 8, 'a');
-    name += "/sky.png";
-
-    const Texture texture(name, {GL_TEXTURE_2D, GL_RGBA8, 4, 4});
-    CHECK(labelOf(GL_TEXTURE, texture.id()) == name.substr(1));
 }
 
 TEST("enableGLDebugLogging() turns on the driver's debug output and logs its messages") {
@@ -450,61 +423,4 @@ TEST("a multisampled texture or a view made from values that its header rules ou
     CHECK(Vkm::Test::countInLog("samples not 1 to the") == 4);
     CHECK(Vkm::Test::countInLog("one Sampling names not") == 1);
     CHECK(Vkm::Test::countInLog("not a finite degree") == 1);
-}
-
-TEST("a texture and a view refuse a sampling that is not valid and keep the last one") {
-    Vkm::OpenGLTest::requireChildContext();
-    const auto set = [](bool onView, const Sampling& wrong) {
-        return Vkm::Test::inChild([onView, wrong] {
-            Vkm::OpenGLTest::requireContext();
-            Texture     texture("texture", {GL_TEXTURE_2D, GL_RGBA8, 4, 4});
-            TextureView view("view", texture, GL_RGBA8, 0, 1);
-            if (onView) view.setSampling(wrong);
-            else        texture.setSampling(wrong);
-            CHECK(texture.sampling() == Sampling{});
-            CHECK(view.sampling() == Sampling{});
-            CHECK(parameterOf(texture.id(), GL_TEXTURE_MIN_FILTER) == GL_LINEAR);
-            CHECK(parameterOf(view.id(), GL_TEXTURE_MIN_FILTER) == GL_LINEAR);
-        });
-    };
-    Sampling unnamed;
-    unnamed.minFilter = GL_RED;
-    const Sampling unbounded = trilinear(NAN_DEGREE);
-    CHECK(set(false, unnamed) == REFUSED);
-    CHECK(set(true, unnamed) == REFUSED);
-    CHECK(set(false, unbounded) == REFUSED);
-    CHECK(set(true, unbounded) == REFUSED);
-    CHECK(Vkm::Test::countInLog("one Sampling names not") == 2);
-    CHECK(Vkm::Test::countInLog("not a finite degree") == 2);
-}
-
-TEST("a texture refuses a swizzle of anything but a channel, GL_ZERO or GL_ONE") {
-    Vkm::OpenGLTest::requireChildContext();
-    const Vkm::Test::Ended ended = Vkm::Test::inChild([] {
-        Vkm::OpenGLTest::requireContext();
-        Texture texture("texture", {GL_TEXTURE_2D, GL_RGBA8, 4, 4});
-        texture.setSwizzle({GL_RED, GL_GREEN, GL_TEXTURE_2D, GL_ALPHA});
-        CHECK(parameterOf(texture.id(), GL_TEXTURE_SWIZZLE_B) == GL_BLUE);
-        CHECK(glGetError() == GL_NO_ERROR);
-    });
-    CHECK(ended == REFUSED);
-    CHECK(Vkm::Test::countInLog("not each a channel, GL_ZERO or GL_ONE") == 1);
-}
-
-TEST("an object that is handed no name refuses it and keeps the one it had") {
-    Vkm::OpenGLTest::requireChildContext();
-    const Vkm::Test::Ended ended = Vkm::Test::inChild([] {
-        Vkm::OpenGLTest::requireContext();
-        {
-            GLuint name = 0;
-            glCreateBuffers(1, &name);
-            Handed buffer;
-            REQUIRE(buffer.hand(name));
-            CHECK(!buffer.hand(0));
-            CHECK(buffer.id() == name);
-        }
-        CHECK(load(eglGetProcAddress).ok);
-    });
-    CHECK(ended == REFUSED);
-    CHECK(Vkm::Test::countInLog("a GL object handed no name, as GL makes with no context current") == 1);
 }

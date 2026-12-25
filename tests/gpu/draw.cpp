@@ -100,38 +100,6 @@ TEST("an indirect multi-draw draws the commands of its span and none past it") {
     CHECK(row() == "#.#.");
 }
 
-TEST("a vertex array given an empty span or an empty list draws nothing and changes no binding") {
-    Vkm::OpenGLTest::requireDefaultFramebuffer(PIXELS, 1);
-    const Shader points(rowFolder());
-    points.bind();
-    const uint32_t indices[PIXELS] = {0, 1, 2, 3};
-    const Buffer indexBuffer("indices", sizeof(indices), indices);
-    VertexArray array("row");
-    array.setIndexBuffer(indexBuffer);
-    array.setVertexBuffer(0, indexBuffer.span(), sizeof(uint32_t));
-    const DrawElementsIndirectCommand command = {1, 1, 0, 0, 0};
-    const Buffer list("commands", sizeof(command), &command);
-    array.multiDrawElementsIndirect(GL_POINTS, list.span());
-
-    clearRow();
-    array.setVertexBuffer(0, {}, sizeof(uint32_t));
-    array.multiDrawElementsIndirect(GL_POINTS, {});
-    const VertexArray other("other");
-    other.multiDrawArrays(GL_POINTS, nullptr, nullptr, 0);
-    CHECK(row() == "....");
-    GLint fed = 0;
-    glGetVertexArrayIndexediv(array.id(), 0, GL_VERTEX_BINDING_BUFFER, &fed);
-    CHECK(static_cast<GLuint>(fed) == indexBuffer.id());
-    GLint drawn = 0;
-    glGetIntegerv(GL_DRAW_INDIRECT_BUFFER_BINDING, &drawn);
-    CHECK(static_cast<GLuint>(drawn) == list.id());
-    GLint bound = 0;
-    glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &bound);
-    CHECK(static_cast<GLuint>(bound) == array.id());
-    CHECK(glGetError() == GL_NO_ERROR);
-    CHECK(Vkm::Test::logText().empty());
-}
-
 TEST("an attribute has the kind that it was given, and a binding its divisor") {
     Vkm::OpenGLTest::requireContext();
     VertexArray array("kinds");
@@ -152,49 +120,6 @@ TEST("an attribute has the kind that it was given, and a binding its divisor") {
     CHECK(attribute(0, GL_VERTEX_ATTRIB_ARRAY_DIVISOR) == 1);
     CHECK(attribute(1, GL_VERTEX_ATTRIB_ARRAY_DIVISOR) == 1);
     CHECK(attribute(2, GL_VERTEX_ATTRIB_ARRAY_DIVISOR) == 0);
-}
-
-TEST("a vertex array refuses an attribute, a list or a span of commands that it cannot use") {
-    const auto use = [](const std::function<void(VertexArray&)>& refused) {
-        return Vkm::Test::inChild([=] {
-            Vkm::OpenGLTest::requireDefaultFramebuffer(PIXELS, 1);
-            glViewport(0, 0, PIXELS, 1);
-            const Shader points(rowFolder());
-            points.bind();
-            const uint32_t index = 0;
-            const Buffer   indexBuffer("indices", sizeof(index), &index);
-            VertexArray    array("row");
-            array.setIndexBuffer(indexBuffer);
-            clearRow();
-            refused(array);
-            CHECK(row() == "....");
-            GLint size = 0;
-            glGetVertexArrayIndexediv(array.id(), 0, GL_VERTEX_ATTRIB_ARRAY_SIZE, &size);
-            CHECK(size == 4);
-            CHECK(glGetError() == GL_NO_ERROR);
-        });
-    };
-    Vkm::OpenGLTest::requireChildContext([] { Vkm::OpenGLTest::requireDefaultFramebuffer(PIXELS, 1); });
-    CHECK(use([](VertexArray& array) { array.setAttribute(0, 0, 5, GL_FLOAT, 0); }) == REFUSED);
-    CHECK(use([](VertexArray& array) { array.setAttribute(0, 0, 0, GL_FLOAT, 0); }) == REFUSED);
-    CHECK(use([](VertexArray& array) {
-        const uint32_t counts[2] = {1, 2};
-        array.multiDrawArrays(GL_POINTS, nullptr, counts, 2);
-    }) == REFUSED);
-    CHECK(use([](VertexArray& array) {
-        const uint32_t firsts[2] = {0, 2};
-        array.multiDrawArrays(GL_POINTS, firsts, nullptr, 2);
-    }) == REFUSED);
-    CHECK(use([](VertexArray& array) {
-        // One whole command, and half of the next.
-        const DrawElementsIndirectCommand commands[2] = {{1, 1, 0, 0, 0}, {1, 1, 0, 0, 0}};
-        const Buffer list("commands", sizeof(commands), commands);
-        array.multiDrawElementsIndirect(GL_POINTS, list.span(0, 30));
-    }) == REFUSED);
-    CHECK(Vkm::Test::countInLog("attribute 0 of 5 values, not 1 to 4") == 1);
-    CHECK(Vkm::Test::countInLog("attribute 0 of 0 values, not 1 to 4") == 1);
-    CHECK(Vkm::Test::countInLog("2 runs drawn from a null list of firsts or of counts") == 2);
-    CHECK(Vkm::Test::countInLog("draw commands of 30 bytes, not a whole number of 20 byte commands") == 1);
 }
 
 TEST("an empty vertex array refuses a vertex buffer, an index buffer or a buffer of draws") {

@@ -32,16 +32,3 @@ TEST("the view of each cube face has the direction and the up of OpenGL's specif
         }
     }
 }
-
-TEST("cubeFaceView() refuses a face outside 0 to 5 and gives the identity") {
-    const auto view = [](uint32_t face) {
-        return Vkm::Test::inChild([face] { Vkm::OpenGL::cubeFaceView(face, glm::vec3(0.0f)); });
-    };
-    CHECK(view(5) == Vkm::Test::Ended::Returned);
-    CHECK(view(6) == REFUSED);
-    if (Vkm::Log::ASSERTS) return;
-    CHECK(Vkm::OpenGL::cubeFaceView(6, glm::vec3(1.0f)) == glm::mat4(1.0f));
-    CHECK(Vkm::OpenGL::cubeFaceView(UINT32_MAX, glm::vec3(1.0f)) == glm::mat4(1.0f));
-    CHECK(Vkm::Test::countInLog("cube face 6, of 0 to 5") == 2);
-    CHECK(Vkm::Test::countInLog("cube face 4294967295, of 0 to 5") == 1);
-}

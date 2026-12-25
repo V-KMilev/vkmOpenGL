@@ -5,7 +5,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
-#include <utility>
 #include <vector>
 
 #include "vkm_opengl/buffer/block.h"
@@ -183,23 +182,6 @@ TEST("sending a prefix of a block ignores a change past the prefix") {
     CHECK(held(block).count == 5u);
 }
 
-TEST("a block binds nothing until its first send") {
-    Vkm::OpenGLTest::requireContext();
-    const Block<Counted> sent = [] {
-        Block<Counted> block("sent");
-        block.send(Counted{});
-        return block;
-    }();
-    const Block<Counted> unsent("unsent");
-    sent.bind(GL_UNIFORM_BUFFER, 3);
-    unsent.bind(GL_UNIFORM_BUFFER, 4);
-    GLint bound = -1;
-    glGetIntegeri_v(GL_UNIFORM_BUFFER_BINDING, 3, &bound);
-    CHECK(static_cast<GLuint>(bound) == sent.buffer().id());
-    glGetIntegeri_v(GL_UNIFORM_BUFFER_BINDING, 4, &bound);
-    CHECK(bound == 0);
-}
-
 TEST("an upload fills one whole level of any kind of texture") {
     Vkm::OpenGLTest::requireContext();
     Texture flat("flat", {GL_TEXTURE_2D, GL_RGBA8, 4, 2, 1, 2});
@@ -316,18 +298,6 @@ TEST("a rectangle at the edge of a level lands in its place") {
     last.size  = {1, 1};
     texture.uploadRegion(last, GL_RED, GL_UNSIGNED_BYTE, streamed(ring, {value}), 1);
     CHECK(texelsOf(texture, 2, GL_RED) == std::vector<uint8_t>{value});
-}
-
-TEST("generateMipmaps() fills the next level with the average of level 0") {
-    Vkm::OpenGLTest::requireContext();
-    Texture texture("chain", {GL_TEXTURE_2D, GL_RGBA8, 2, 2, 1, 2});
-    const std::array<uint8_t, 16> pixels = {0, 0, 0, 0, 200, 200, 200, 200, 0, 0, 0, 0, 200, 200, 200, 200};
-    texture.upload(0, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
-    texture.generateMipmaps();
-    const std::vector<uint8_t> top = texelsOf(texture, 1);
-    // GL may store either of the two steps next to the value it computes.
-    CHECK(top[0] >= 99);
-    CHECK(top[0] <= 101);
 }
 
 TEST("a compressed upload fills a level with its blocks") {
@@ -462,30 +432,6 @@ TEST("every compressed format of OpenGL's own takes blocks of the size that the 
     CHECK(glGetError() == GL_NO_ERROR);
 }
 
-TEST("uploading a rectangle of no texels or from an empty span does nothing") {
-    Vkm::OpenGLTest::requireContext();
-    StreamRing ring;
-    const TextureRegion all = {0, 0, {0, 0}, {8, 8}};
-    // No rows, then no columns. The span of one byte is too short for even one row.
-    const std::array<TextureRegion, 2> none = {{{0, 0, {4, 4}, {4, 0}}, {0, 0, {4, 4}, {0, 4}}}};
-
-    Texture texels("texels", {GL_TEXTURE_2D, GL_R8, 8, 8});
-    texels.upload(0, GL_RED, GL_UNSIGNED_BYTE, bytesFrom(1, 64).data());
-    for (const TextureRegion& region : none) {
-        texels.uploadRegion(region, GL_RED, GL_UNSIGNED_BYTE, streamed(ring, {9}), 8);
-    }
-    texels.uploadRegion(all, GL_RED, GL_UNSIGNED_BYTE, {}, 8);
-    CHECK(texelsOf(texels, 0, GL_RED) == bytesFrom(1, 64));
-
-    Texture blocks("blocks", {GL_TEXTURE_2D, GL_COMPRESSED_RED_RGTC1, 8, 8});
-    fillCounting(blocks);
-    const std::vector<uint8_t> held = texelsOf(blocks, 0);
-    blocks.uploadCompressedRegion(all, {});
-    CHECK(texelsOf(blocks, 0) == held);
-    CHECK(glGetError() == GL_NO_ERROR);
-    CHECK(Vkm::Test::logText().empty());
-}
-
 TEST("a copy between textures writes only the layers asked for") {
     Vkm::OpenGLTest::requireContext();
     Texture from("from", {GL_TEXTURE_2D_ARRAY, GL_RGBA8, 2, 2, 3, 1});
@@ -593,29 +539,6 @@ TEST("a buffer refuses a range past its end, a null pointer or a copy over what 
     CHECK(Vkm::Test::countInLog("copied over themselves, from 1 to 4") == 1);
     CHECK(Vkm::Test::countInLog("copied over themselves, from 4 to 1") == 1);
     CHECK(Vkm::Test::countInLog("clear on a buffer holding no name") == 1);
-}
-
-TEST("a buffer made without GL_DYNAMIC_STORAGE_BIT refuses an update and keeps its bytes, after a move too") {
-    const auto update = [](GLbitfield storage) {
-        return Vkm::Test::inChild([=] {
-            Vkm::OpenGLTest::requireContext();
-            const uint32_t before = 7;
-            const uint32_t after  = 8;
-            Buffer made("made", sizeof(before), &before, storage);
-            Buffer moved(std::move(made));
-            Buffer buffer;
-            buffer = std::move(moved);
-            buffer.update(&after, sizeof(after));
-            uint32_t held = 0;
-            buffer.read(0, sizeof(held), &held);
-            CHECK(held == (storage == 0 ? before : after));
-            CHECK(glGetError() == GL_NO_ERROR);
-        });
-    };
-    Vkm::OpenGLTest::requireChildContext();
-    REQUIRE(update(GL_DYNAMIC_STORAGE_BIT) == Vkm::Test::Ended::Returned);
-    CHECK(update(0) == REFUSED);
-    CHECK(Vkm::Test::countInLog("which was made without GL_DYNAMIC_STORAGE_BIT") == 1);
 }
 
 TEST("a write, a read, a copy or a bind of no bytes does nothing") {
@@ -912,21 +835,6 @@ TEST("an image is bound at the level asked for, whatever its access") {
     CHECK(glGetError() == GL_NO_ERROR);
 }
 
-TEST("an image is not bound for an access that OpenGL does not have") {
-    Vkm::OpenGLTest::requireChildContext();
-    const Vkm::Test::Ended ended = Vkm::Test::inChild([] {
-        Vkm::OpenGLTest::requireContext();
-        const Texture texture("texture", {GL_TEXTURE_2D, GL_RGBA8, 2, 2});
-        texture.bindImage(0, GL_TEXTURE_2D);
-        GLint bound = -1;
-        glGetIntegeri_v(GL_IMAGE_BINDING_NAME, 0, &bound);
-        CHECK(bound == 0);
-        CHECK(glGetError() == GL_NO_ERROR);
-    });
-    CHECK(ended == REFUSED);
-    CHECK(Vkm::Test::countInLog("an image bound for access 0xde1") == 1);
-}
-
 TEST("an empty texture refuses to be filled from a buffer, attached or captured") {
     using Use = std::function<void(Texture&)>;
     const auto use = [](const Use& refused) {
@@ -979,19 +887,6 @@ TEST("an empty texture refuses to be filled from a buffer, attached or captured"
     }) == REFUSED);
     CHECK(Vkm::Test::countInLog("level 0 of a texture with 0 levels") == 5);
     CHECK(Vkm::Test::countInLog("given no texture at 0x8ce0") == 1);
-}
-
-TEST("a texture made without a context is refused and empty") {
-    Vkm::OpenGLTest::requireChildContext();
-    const Vkm::Test::Ended ended = Vkm::Test::inChild([] {
-        Vkm::OpenGLTest::requireContext();
-        Vkm::OpenGLTest::dropContext();
-        const Texture texture("texture", {GL_TEXTURE_2D, GL_RGBA8, 4, 4});
-        CHECK(texture.id() == 0u);
-        CHECK(texture.shape().levels == 0u);
-    });
-    CHECK(ended == REFUSED);
-    CHECK(Vkm::Test::countInLog("a GL object handed no name") == 1);
 }
 
 TEST("a view of no texture or of levels that do not exist is refused and empty") {

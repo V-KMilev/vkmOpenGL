@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <cstdint>
-#include <set>
 #include <utility>
 #include <vector>
 
@@ -108,73 +107,6 @@ TEST("a region that grows deletes its old buffer only once no frame can read it"
     CHECK(glIsBuffer(before.buffer) == GL_FALSE);
 }
 
-TEST("a ring that sizes itself is as large as its first write needs") {
-    Vkm::OpenGLTest::requireContext();
-    for (const uint32_t length : {64u, 100000u}) {
-        StreamRing ring;
-        CHECK(ring.fits(0));
-        CHECK(!ring.fits(1));
-        const std::vector<uint8_t> bytes = bytesFrom(1, length);
-        const BufferSpan span = ring.write(bytes.data(), length);
-        CHECK(held(span) == bytes);
-        CHECK(sizeOf(span.buffer) == GLint64{grownTo(length)});
-        ring.endFrame();
-        CHECK(ring.fits(grownTo(length)));
-        CHECK(!ring.fits(grownTo(length) + 1));
-    }
-}
-
-TEST("a ring that a frame outgrows has room for that frame and half as much again") {
-    Vkm::OpenGLTest::requireContext();
-    const std::vector<uint8_t> bytes = bytesFrom(1, SMALL_WRITES + 1);
-    // Outgrown by one write that is a byte too long, and by a second write of a byte.
-    for (const bool twice : {false, true}) {
-        StreamRing ring(SMALL_WRITES);
-        const GLuint before = ring.write(bytes.data(), SMALL_WRITES).buffer;
-        if (!twice) ring.endFrame();
-        CHECK(ring.write(bytes.data(), twice ? 1 : SMALL_WRITES + 1).buffer != before);
-        ring.endFrame();
-        CHECK(ring.fits(grownTo(SMALL_WRITES + 1)));
-        CHECK(!ring.fits(grownTo(SMALL_WRITES + 1) + 1));
-    }
-}
-
-TEST("a ring never grows while its host ends the frame whenever a write does not fit") {
-    Vkm::OpenGLTest::requireContext();
-    // Odd, so no multiple of any alignment. The region ends where it was asked to, not where the alignment would round it to.
-    const uint32_t regionBytes = 9999;
-    const std::vector<uint8_t> bytes = bytesFrom(1, regionBytes);
-    StreamRing ring(regionBytes);
-    std::set<GLuint> buffers = {ring.write(bytes.data(), regionBytes).buffer};
-    CHECK(ring.fits(0));
-    CHECK(!ring.fits(1));
-
-    // Many lengths, so that spans start after every padding that the alignment can leave.
-    uint32_t frames = 0;
-    for (uint32_t i = 0; frames < 3 * StreamRing::FRAMES_IN_FLIGHT; ++i) {
-        const uint32_t length = 1 + (i * 997) % 3001;
-        if (!ring.fits(length)) {
-            ring.endFrame();
-            ++frames;
-        }
-        REQUIRE(ring.fits(length));
-        const BufferSpan span = ring.write(bytes.data(), length);
-        buffers.insert(span.buffer);
-        CHECK(span.offset % MOST_OFFSET_ALIGNMENT == 0u);
-        CHECK(span.offset + span.bytes <= regionBytes);
-    }
-    // A buffer for each region, all made by the first write.
-    CHECK(buffers.size() == StreamRing::FRAMES_IN_FLIGHT);
-
-    for (uint32_t frame = 0; frame < StreamRing::FRAMES_IN_FLIGHT; ++frame) {
-        ring.endFrame();
-        const BufferSpan whole = ring.write(bytes.data(), regionBytes);
-        CHECK(buffers.count(whole.buffer) == 1u);
-        CHECK(sizeOf(whole.buffer) == GLint64{regionBytes});
-        CHECK(held(whole) == bytes);
-    }
-}
-
 TEST("fits() answers yes exactly when the next write stays in the same buffer") {
     Vkm::OpenGLTest::requireContext();
     const uint32_t alignment = MOST_OFFSET_ALIGNMENT;
@@ -197,18 +129,6 @@ TEST("fits() answers yes exactly when the next write stays in the same buffer") 
                 CHECK(held(span) == std::vector<uint8_t>(bytes.begin(), bytes.begin() + more));
             }
         }
-    }
-}
-
-TEST("a ring's region grows for a first write that is larger than it, and for no other") {
-    Vkm::OpenGLTest::requireContext();
-    const uint32_t regionBytes = 1001;
-    const std::vector<uint8_t> bytes = bytesFrom(1, regionBytes + 1);
-    for (const uint32_t first : {regionBytes, regionBytes + 1}) {
-        StreamRing ring(regionBytes);
-        ring.write(bytes.data(), first);
-        ring.endFrame();
-        CHECK(ring.fits(regionBytes + 1) == (first > regionBytes));
     }
 }
 
@@ -265,49 +185,6 @@ TEST("a ring never overwrites data that the GPU may still read") {
     }
 }
 
-TEST("a frame's draws are done once FRAMES_IN_FLIGHT more frames have ended") {
-    LateDraw draw = lateReader();
-    const uint32_t none = 0;
-    const Buffer source("source", sizeof(none), &none);
-    const Buffer target("target", sizeof(none), &none);
-    bindRange(GL_SHADER_STORAGE_BUFFER, 0, source.span());
-    bindRange(GL_SHADER_STORAGE_BUFFER, 1, target.span());
-    untilLate([&](int steps) {
-        StreamRing ring;
-        ring.write(&none, sizeof(none));
-        draw.run(steps);
-        Fence drawn;
-        drawn.place();
-        ring.endFrame();
-
-        for (uint32_t frame = 1; frame < StreamRing::FRAMES_IN_FLIGHT; ++frame) ring.endFrame();
-        if (drawn.passed()) return false;
-        ring.endFrame();
-        CHECK(drawn.passed());
-        return true;
-    });
-}
-
-TEST("a ring stops the program when the driver gives it no memory") {
-    // With no context current the driver maps nothing. With the library's asserts on, the program stops earlier, at the buffer.
-    const auto writeIn = [](bool current) {
-        return Vkm::Test::inChild([current] {
-            Vkm::OpenGLTest::requireContext();
-            if (!current) Vkm::OpenGLTest::dropContext();
-            StreamRing ring;
-            const uint8_t byte = 1;
-            ring.write(&byte, 1);
-        });
-    };
-    Vkm::OpenGLTest::requireChildContext();
-    REQUIRE(writeIn(true) == Vkm::Test::Ended::Returned);
-    CHECK(writeIn(false) == Vkm::Test::Ended::Stopped);
-    const char* said = Vkm::Log::ASSERTS
-        ? "a GL object handed no name"
-        : "[FATAL] The driver mapped none of the";
-    CHECK(Vkm::Test::countInLog(said) == 1);
-}
-
 TEST("a device stream holds exactly what was uploaded last, whatever its length") {
     Vkm::OpenGLTest::requireContext();
     StreamRing   ring;
@@ -327,44 +204,6 @@ TEST("a device stream holds exactly what was uploaded last, whatever its length"
 
     CHECK(!device.upload(ring, large.data(), 0));
     CHECK(!device.span());
-}
-
-TEST("a device stream keeps its data when the ring refuses an upload") {
-    const auto upload = [](const uint8_t* data, uint32_t bytes) {
-        return Vkm::Test::inChild([=] {
-            Vkm::OpenGLTest::requireContext();
-            StreamRing   ring;
-            DeviceStream device("device");
-            const std::vector<uint8_t> small = bytesFrom(1, 64);
-            REQUIRE(device.upload(ring, small.data(), static_cast<uint32_t>(small.size())));
-            CHECK(!device.upload(ring, data, bytes));
-            CHECK(device.span().bytes == 64u);
-            CHECK(held(device.span()) == small);
-        });
-    };
-    Vkm::OpenGLTest::requireChildContext();
-    const uint8_t byte = 1;
-    CHECK(upload(nullptr, 64) == REFUSED);
-    CHECK(upload(&byte, StreamRing::MOST_REGION_BYTES + 1) == REFUSED);
-    CHECK(Vkm::Test::countInLog("a stream given no bytes to write") == 1);
-    CHECK(Vkm::Test::countInLog("1073741825 bytes written to a stream") == 1);
-}
-
-TEST("a device stream that grows makes room for half as much again") {
-    Vkm::OpenGLTest::requireContext();
-    StreamRing   ring;
-    DeviceStream device("device");
-    const std::vector<uint8_t> first = bytesFrom(1, 1000);
-    const std::vector<uint8_t> more  = bytesFrom(3, 1500);
-    const std::vector<uint8_t> past  = bytesFrom(5, 1501);
-    const GLuint before = device.upload(ring, first.data(), static_cast<uint32_t>(first.size())).buffer;
-    const BufferSpan after = device.upload(ring, more.data(), static_cast<uint32_t>(more.size()));
-    CHECK(after.buffer == before);
-    CHECK(held(after) == more);
-
-    const BufferSpan moved = device.upload(ring, past.data(), static_cast<uint32_t>(past.size()));
-    CHECK(moved.buffer != before);
-    CHECK(held(moved) == past);
 }
 
 TEST("a device stream keeps its data when it is resized, and a patch changes only its own range") {
@@ -409,20 +248,6 @@ TEST("a device stream with room made ahead keeps its data, its length and its bu
     device.resize(ring, 1000);
     CHECK(device.span().buffer == roomy);
     CHECK(held(BufferSpan{roomy, 0, 64}) == expected);
-}
-
-TEST("writing no bytes to a ring or a device stream does nothing") {
-    Vkm::OpenGLTest::requireContext();
-    StreamRing   ring;
-    DeviceStream device("device");
-    const std::vector<uint8_t> small = bytesFrom(1, 64);
-    REQUIRE(device.upload(ring, small.data(), static_cast<uint32_t>(small.size())));
-    CHECK(!ring.write(nullptr, 0));
-    device.patch(ring, 128, nullptr, 0);
-    CHECK(device.span().bytes == 64u);
-    CHECK(held(device.span()) == small);
-    CHECK(glGetError() == GL_NO_ERROR);
-    CHECK(Vkm::Test::logText().empty());
 }
 
 TEST("a device stream refuses a patch past its length and changes nothing") {

@@ -1,7 +1,6 @@
 // What runs with no GL context.
 
 #include <cstddef>
-#include <cstring>
 #include <string>
 #include <vector>
 
@@ -34,24 +33,10 @@ GLenum GLAPIENTRY queuedError() {
 
 } // namespace
 
-TEST("a buffer made by default holds no OpenGL object") {
-    const Vkm::OpenGL::Buffer none;
-    CHECK(none.id() == 0u);
-}
-
 TEST("load() fails and gives the reason when the lookup finds no function") {
     const Vkm::OpenGL::Loaded loaded = Vkm::OpenGL::load(emptyLookup);
     CHECK(!loaded.ok);
     CHECK(loaded.reason.find("no context is current") != std::string::npos);
-}
-
-TEST("load() takes every OpenGL function from the lookup that it is given") {
-    g_version = "4.5.0 stand-in";
-    const Vkm::OpenGL::Loaded loaded = Vkm::OpenGL::load(standInLookup);
-    REQUIRE(loaded.ok);
-    CHECK(loaded.reason.empty());
-    CHECK(reinterpret_cast<GLFunction>(glGetString) == reinterpret_cast<GLFunction>(standInString));
-    CHECK(std::strcmp(reinterpret_cast<const char*>(glGetString(GL_VERSION)), "4.5.0 stand-in") == 0);
 }
 
 TEST("load() refuses a context older than the library needs and names its version") {

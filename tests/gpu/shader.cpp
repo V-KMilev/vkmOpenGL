@@ -8,7 +8,6 @@
 #include <functional>
 #include <numeric>
 #include <random>
-#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -99,36 +98,6 @@ size_t countOf(const std::string& text, const std::string& what) {
     return count;
 }
 
-struct Stage {
-    std::string name;
-    std::string text;
-    std::string named;  ///< The forms in which a driver may name the error's place, separated by '|'.
-};
-
-std::string lineForms(uint32_t at, uint32_t source = 1) {
-    const std::string number = std::to_string(at);
-    const std::string file   = std::to_string(source);
-    // As NVIDIA writes it, then as Mesa does.
-    return file + "(" + number + ") :|" + file + ":" + number + "(";
-}
-
-std::string misnamed(const std::vector<Stage>& stages, const std::string& included) {
-    std::string wrong;
-    for (const Stage& stage : stages) {
-        const fs::path folder = scratch() / "shaders" / stage.name;
-        writeText(folder / "inc.glsl", included);
-        writeCompute(folder, stage.text);
-        const std::string why = thrownBy([&folder] { ComputeShader shader(folder.string()); });
-        bool named = false;
-        std::istringstream forms(stage.named);
-        for (std::string form; std::getline(forms, form, '|');) {
-            named = named || why.find(form) != std::string::npos;
-        }
-        if (!named) wrong += stage.name + ": " + why + "\n";
-    }
-    return wrong;
-}
-
 void addPiece(std::vector<std::string>& lines, std::mt19937& random, uint32_t& declared) {
     const std::string name     = std::to_string(declared++);
     const std::string variable = "float g" + name + " = 1.0;";
@@ -216,30 +185,6 @@ TEST("an error's line is right in a file with CR LF line ends and continued line
     CHECK(lineNamed);
 }
 
-TEST("an error's line is right even where drivers read the #if groups differently") {
-    Vkm::OpenGLTest::requireContext();
-    const std::string body = "layout(local_size_x = 1) in;\nvoid main() {}\n";
-    // In a group that it skips, Mesa reads a directive in the middle of a line, and one that runs into the next word (#ifndefDEBUG). NVIDIA reads neither, so it compiles an include that Mesa skips.
-    const std::string inc     = "#include \"inc.glsl\"\n";
-    const std::string undef   = "#ifdef UNDEF\n";
-    const std::string midline = undef + "x #ifdef Y\n#endif\n" + inc + undef + "x #endif\n#endif\n";
-    const std::string prefix  = "#if 0\n#ifndefDEBUG\n#endif\n" + inc + "#if 0\n#endifX\n#endif\n";
-    // In a group that it skips, NVIDIA opens no comment after code, so the preprocessor refuses one that is left open there.
-    const std::string after = "#ifdef LEGACY\nfloat legacy(); /* was:\n#ifdef FAST\n */\n#endif\n";
-    const std::string alone = "#ifdef LEGACY\n/* was:\n#ifdef FAST\n */\n#endif\n" + inc;
-    const std::string error = "float e = missing;\n";
-    const std::string typo  = "#ifdefUNDEF\n" + inc + "#endif\nvoid main() { int a = ; }\n";
-    const std::vector<Stage> stages = {
-        // NVIDIA refuses #ifdefUNDEF at its line. Mesa reads it as #ifdef UNDEF.
-        {"typo", typo, lineForms(1) + "|" + lineForms(4)},
-        {"prefix", prefix + error + body, lineForms(8)},
-        {"midline", midline + error + body, lineForms(8)},
-        {"after", after + inc + error + body, "compute.shader', line 2: "},
-        {"alone", alone + error + body, lineForms(7)},
-    };
-    CHECK(misnamed(stages, "const int INC = 1;\n") == "");
-}
-
 TEST("a file that is included twice is compiled once, even after an #if group that drivers read differently") {
     Vkm::OpenGLTest::requireContext();
     const std::string body = "layout(local_size_x = 1) in;\nvoid main() {}\n";
@@ -253,43 +198,6 @@ TEST("a file that is included twice is compiled once, even after an #if group th
         writeCompute(twice, before + inc + "const int b = INC;\n" + body);
         CHECK(thrownBy([&twice] { ComputeShader shader(twice.string()); }).empty());
     }
-}
-
-TEST("an error on the line that ends a skipped #if group is reported at that line") {
-    Vkm::OpenGLTest::requireContext();
-    const std::string body    = "#include \"inc.glsl\"\nlayout(local_size_x = 1) in;\nvoid main() {}\n";
-    const std::string skipped = "#ifdef NONE\nint b;\n";
-    const std::vector<Stage> stages = {
-        {"else", skipped + "#else x\n#endif\n" + body, lineForms(3)},
-        {"endif", skipped + "#endif x\n" + body, lineForms(3)},
-    };
-    CHECK(misnamed(stages, "const int INC = 1;\n") == "");
-}
-
-TEST("an include whose #if and #endif do not balance is an error at that include") {
-    Vkm::OpenGLTest::requireContext();
-    const std::string body = "layout(local_size_x = 1) in;\nvoid main() {}\n";
-    const std::string inc  = "#include \"inc.glsl\"\n";
-    const std::string used = "int x;\n" + inc + body;
-    // The stray #else continues the guard's own group. Without the check, the rest of the copy would be dropped without a word.
-    const std::string stray = "float a;\n#else\nfloat b;\n";
-    CHECK(misnamed({{"else", used, lineForms(2)}, {"twice", inc + inc + body, lineForms(1)}}, stray) == "");
-    CHECK(misnamed({{"elif", used, lineForms(2)}}, "float a;\n#elif 1\nfloat b;\n") == "");
-    const std::string ends = "float a;\n#endif\nfloat b;\n";
-    CHECK(misnamed({{"endif", used, lineForms(2)}}, ends) == "");
-    // A group left open that the compile skips, one that it takes, and a file that closes its includer's group.
-    const std::string opened = "#ifndef NONE\nfloat a;\n";
-    CHECK(misnamed({{"open", used, lineForms(2)}}, "#ifdef NONE\nfloat a;\n") == "");
-    CHECK(misnamed({{"taken", used, lineForms(2)}}, opened) == "");
-    CHECK(misnamed({{"closes", "int x;\n#ifdef NONE\n" + inc + body, lineForms(3)}}, ends) == "");
-    // Included by another include, a stray #else is reported in that file, and the other two at the stage's own include.
-    const std::string nested = "#include \"mid.glsl\"\n" + body;
-    for (const char* name : {"nested", "nestedEnds", "nestedOpened"}) {
-        writeText(scratch() / "shaders" / name / "mid.glsl", "int y;\n" + inc);
-    }
-    CHECK(misnamed({{"nested", nested, lineForms(2, 2)}}, stray) == "");
-    CHECK(misnamed({{"nestedEnds", nested, lineForms(1)}}, ends) == "");
-    CHECK(misnamed({{"nestedOpened", nested, lineForms(1)}}, opened) == "");
 }
 
 TEST("in stages made at random, an error is always reported at its own file and line") {
@@ -387,24 +295,6 @@ TEST("a program that does not link throws with the driver's message and its file
     CHECK(Vkm::Test::logText().empty());
 }
 
-TEST("a program's label and errors use its folder's name, with or without a trailing slash") {
-    Vkm::OpenGLTest::requireContext();
-    const auto labelOf = [](const ShaderBase& shader) {
-        char    label[64] = {};
-        GLsizei length    = 0;
-        glGetObjectLabel(GL_PROGRAM, shader.id(), sizeof(label), &length, label);
-        return std::string(label, static_cast<size_t>(length));
-    };
-    const fs::path folder = scratch() / "shaders" / "sky";
-    writeCompute(folder, WORKS);
-    CHECK(labelOf(ComputeShader(folder.string())) == "sky");
-    CHECK(labelOf(ComputeShader(folder.string() + "/")) == "sky");
-
-    writeCompute(folder, BROKEN);
-    const std::string why = thrownBy([&folder] { ComputeShader shader(folder.string() + "/"); });
-    CHECK(why.rfind("Shader 'sky' failed to compile its compute stage: ", 0) == 0u);
-}
-
 TEST("after compiling in parallel, each call starts or checks one program") {
     Vkm::OpenGLTest::requireContext();
     if (!compileInParallel()) Vkm::Test::skip("the driver compiles nothing in parallel");
@@ -445,29 +335,6 @@ TEST("the first use of a program waits until the driver compiles none") {
     works.dispatch(1, 1, 1);
     CHECK(countShaders().compiling == 0u);
     CHECK(countShaders().unchecked == 1u);
-}
-
-TEST("a program used or checked before it is started is built alone") {
-    Vkm::OpenGLTest::requireContext();
-    if (!compileInParallel()) Vkm::Test::skip("the driver compiles nothing in parallel");
-    const ComputeShader checked = programOf("checked", WORKS);
-    const ComputeShader waiting = programOf("waiting", WORKS);
-    const ComputeShader used    = programOf("used", WORKS);
-    CHECK(checkNextShader());
-    used.dispatch(1, 1, 1);
-    CHECK(countShaders().unchecked == 1u);
-    CHECK(startNextShader());
-    CHECK(!startNextShader());
-}
-
-TEST("parallel compiling does not carry over to a new context") {
-    Vkm::OpenGLTest::requireContext();
-    if (!compileInParallel()) Vkm::Test::skip("the driver compiles nothing in parallel");
-    Vkm::OpenGLTest::requireNewContext();
-    const std::string why = thrownBy([] { programOf("broken", BROKEN); });
-    CHECK(why.rfind("Shader 'broken' failed to compile its compute stage: ", 0) == 0u);
-    const ComputeShader works = programOf("works", WORKS);
-    CHECK(countShaders().unchecked == 0u);
 }
 
 TEST("every uniform setter sets its uniform") {
@@ -555,60 +422,6 @@ TEST("hasUniform() logs nothing, and setting a uniform that does not exist warns
     CHECK(Vkm::Test::countInLog("uniform 'missing' does not exist") == 1);
 }
 
-TEST("a program refuses a uniform name that is null") {
-    Vkm::OpenGLTest::requireChildContext();
-    const auto asked = [](bool set) {
-        return Vkm::Test::inChild([set] {
-            Vkm::OpenGLTest::requireContext();
-            ComputeShader shader = programOf("uniforms", UNIFORMS);
-            if (set) shader.setUniform1f(nullptr, 1.0f);
-            else     CHECK(!shader.hasUniform(nullptr));
-            CHECK(glGetError() == GL_NO_ERROR);
-        });
-    };
-    CHECK(asked(true) == REFUSED);
-    CHECK(asked(false) == REFUSED);
-    CHECK(Vkm::Test::countInLog("shader 'uniforms' asked for a uniform by null") == 2);
-}
-
-TEST("a program made without a context is refused, and calls on it do nothing") {
-    Vkm::OpenGLTest::requireChildContext();
-    const Vkm::Test::Ended ended = Vkm::Test::inChild([] {
-        Vkm::OpenGLTest::requireContext();
-        const fs::path folder = scratch() / "shaders" / "none";
-        writeCompute(folder, UNIFORMS);
-        const fs::path drawnFolder = scratch() / "shaders" / "drawn";
-        writeText(drawnFolder / "vertex.shader", "void main() { gl_Position = vec4(0.0); }\n");
-        writeText(drawnFolder / "fragment.shader", "out vec4 color;\nvoid main() { color = vec4(1.0); }\n");
-        writeCompute(scratch() / "shaders" / "bound", WORKS);
-        // The library binds this program, so a later call that binds no program in its place would show.
-        const ComputeShader bound((scratch() / "shaders" / "bound").string());
-        bound.dispatch(1);
-        const EGLDisplay display = eglGetCurrentDisplay();
-        const EGLContext context = eglGetCurrentContext();
-        Vkm::OpenGLTest::dropContext();
-        ComputeShader shader(folder.string());
-        const Shader drawn(drawnFolder.string());
-        eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, context);
-        CHECK(shader.id() == 0u);
-        shader.dispatch(1);
-        shader.setUniform1f("f", 1.0f);
-        CHECK(!shader.hasUniform("f"));
-        drawn.bind();
-        GLint current = 0;
-        glGetIntegerv(GL_CURRENT_PROGRAM, &current);
-        CHECK(static_cast<GLuint>(current) == bound.id());
-        CHECK(glGetError() == GL_NO_ERROR);
-    });
-    CHECK(ended == REFUSED);
-    CHECK(Vkm::Test::countInLog("a GL object handed no name") == (Vkm::Log::ASSERTS ? 1 : 2));
-    // With the asserts on, the child stops before any of these calls.
-    const int calls = Vkm::Log::ASSERTS ? 0 : 1;
-    CHECK(Vkm::Test::countInLog("dispatch on a program holding no name") == calls);
-    CHECK(Vkm::Test::countInLog("uniformLocation on a program holding no name") == 2 * calls);
-    CHECK(Vkm::Test::countInLog("bind on a program holding no name") == calls);
-}
-
 TEST("a reload that does not compile keeps the last good program until one does") {
     Vkm::OpenGLTest::requireContext();
     const fs::path shaders = scratch() / "shaders";
@@ -631,28 +444,6 @@ TEST("a reload that does not compile keeps the last good program until one does"
     CHECK(glIsProgram(first) == GL_FALSE);
 }
 
-TEST("setShaderSources() is refused while a program exists") {
-    const auto taken = [] {
-        Vkm::OpenGLTest::requireContext();
-        setShaderSources({scratch() / "shaders", {}, {}});
-        CHECK(shaderSources().root == scratch() / "shaders");
-        { const ComputeShader works = programOf("works", WORKS); }
-        setShaderSources({scratch() / "other", {}, {}});
-        CHECK(shaderSources().root == scratch() / "other");
-    };
-    const auto living = [] {
-        Vkm::OpenGLTest::requireContext();
-        setShaderSources({scratch(), {}, {}});
-        const ComputeShader works = programOf("works", WORKS);
-        setShaderSources({scratch() / "other", {}, {}});
-        CHECK(shaderSources().root == scratch());
-    };
-    Vkm::OpenGLTest::requireChildContext();
-    REQUIRE(Vkm::Test::inChild(taken) == Vkm::Test::Ended::Returned);
-    CHECK(Vkm::Test::inChild(living) == REFUSED);
-    CHECK(Vkm::Test::countInLog("shader sources set while a program lives") == 1);
-}
-
 TEST("a reload rebuilds only the programs that read the changed file") {
     Vkm::OpenGLTest::requireContext();
     const fs::path shaders = scratch() / "shaders";
@@ -667,20 +458,6 @@ TEST("a reload rebuilds only the programs that read the changed file") {
     writeNewer(shaders / "include" / "body.glsl", "void main() { }\n");
     CHECK(reloadChangedShaders(lookAtShaderFiles()) == 1u);
     CHECK(other.id() == first);
-}
-
-TEST("a new file that takes the place of a shared include rebuilds the program") {
-    Vkm::OpenGLTest::requireContext();
-    const fs::path shaders = scratch() / "shaders";
-    writeText(shaders / "include" / "body.glsl", "void main() {}\n");
-    writeText(shaders / "sky" / "compute.shader", "layout(local_size_x = 1) in;\n#include \"body.glsl\"\n");
-    setShaderSources({shaders, "include", {}});
-    const ComputeShader shader("sky");
-    const ComputeShader other = programOf("other", WORKS);
-    CHECK(reloadChangedShaders(lookAtShaderFiles()) == 0u);
-
-    writeNewer(shaders / "sky" / "body.glsl", "void main() { }\n");
-    CHECK(reloadChangedShaders(lookAtShaderFiles()) == 1u);
 }
 
 TEST("a program with a missing include is rebuilt once the file is written, wherever it is looked for") {

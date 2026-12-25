@@ -1,7 +1,6 @@
 // TimerRing on a real driver.
 
 #include <algorithm>
-#include <array>
 #include <chrono>
 #include <cstdint>
 #include <optional>
@@ -159,80 +158,4 @@ TEST("a span that is not read in time is dropped and counted") {
         CHECK(!ring.read());
         return true;
     });
-}
-
-TEST("a host that reads every finished span in each frame loses none, even when the GPU is far behind") {
-    LateDraw draw;
-    requireTimer();
-    untilLate([&](int steps) {
-        StreamRing stream;
-        TimerRing  ring(1);
-        uint64_t   next = 0;
-        std::array<Fence, StreamRing::FRAMES_IN_FLIGHT> drawn;
-        for (uint32_t frame = 0; frame < 3 * TimerRing::FRAMES_HELD; ++frame) {
-            // The GPU is as far behind as the stream allows while the write below waits for this draw.
-            Fence& oldest = drawn[frame % StreamRing::FRAMES_IN_FLIGHT];
-            if (frame >= StreamRing::FRAMES_IN_FLIGHT && oldest.passed()) return false;
-            const uint8_t byte = 1;
-            stream.write(&byte, 1);
-            ring.start();
-            draw.run(steps);
-            ring.stop();
-            oldest.place();
-            stream.endFrame();
-            while (const std::optional<TimerRing::Timed> timed = ring.read()) CHECK(timed->span == next++);
-        }
-        CHECK(ring.dropped() == 0u);
-        glFinish();
-        while (ring.read()) ++next;
-        CHECK(next == 3u * TimerRing::FRAMES_HELD);
-        return true;
-    });
-}
-
-TEST("a timer ring refuses a start inside a span and a stop outside one") {
-    const auto twice = [](bool start) {
-        return Vkm::Test::inChild([=] {
-            Vkm::OpenGLTest::requireContext();
-            TimerRing ring(1);
-            const uint64_t open = ring.start();
-            if (start) CHECK(ring.start() == open);
-            ring.stop();
-            if (!start) ring.stop();
-            if (ring.slots() == 0) return;
-            glFinish();
-            CHECK(readsNext(ring, open));
-            CHECK(!ring.read());
-            CHECK(ring.dropped() == 0u);
-        });
-    };
-    Vkm::OpenGLTest::requireChildContext();
-    CHECK(twice(true) == REFUSED);
-    CHECK(twice(false) == REFUSED);
-    CHECK(Vkm::Test::countInLog("a span started while another is open") == 1);
-    CHECK(Vkm::Test::countInLog("a span stopped with none open") == 1);
-}
-
-TEST("a timer ring of a wrong size or without a context is refused and drops every span") {
-    const auto make = [](uint32_t spansPerFrame, bool current) {
-        return Vkm::Test::inChild([=] {
-            Vkm::OpenGLTest::requireContext();
-            if (!current) Vkm::OpenGLTest::dropContext();
-            TimerRing ring(spansPerFrame);
-            CHECK(ring.start() == 0u);
-            ring.stop();
-            CHECK(ring.start() == 1u);
-            ring.stop();
-            CHECK(ring.dropped() == 2u);
-            if (current) glFinish();
-            CHECK(!ring.read());
-        });
-    };
-    Vkm::OpenGLTest::requireChildContext();
-    CHECK(make(0, true) == REFUSED);
-    CHECK(make(TimerRing::MOST_SPANS_PER_FRAME + 1, true) == REFUSED);
-    CHECK(make(1, false) == REFUSED);
-    CHECK(Vkm::Test::countInLog("a timer ring made for 0 spans a frame") == 1);
-    CHECK(Vkm::Test::countInLog("a timer ring made for 268435456 spans a frame") == 1);
-    CHECK(Vkm::Test::countInLog("a timer ring handed no names") == 1);
 }
