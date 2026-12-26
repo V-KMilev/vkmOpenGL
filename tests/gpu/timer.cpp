@@ -1,24 +1,21 @@
 // TimerRing on a real driver.
 
-#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <optional>
 
 #include "vkm_opengl/buffer/fence.h"
 #include "vkm_opengl/buffer/gpu_clock.h"
-#include "vkm_opengl/buffer/stream_ring.h"
 #include "vkm_opengl/buffer/timer_ring.h"
 #include "vkm_opengl/core/gl.h"
 
 #include "gpu/context.h"
 #include "gpu/late.h"
-#include "refused.h"
 #include "vkm_test/check.h"
+#include "vkm_test/scratch.h"
 
 using namespace Vkm::OpenGL;
 using Vkm::OpenGLTest::LateDraw;
-using Vkm::OpenGLTest::REFUSED;
 using Vkm::OpenGLTest::untilLate;
 
 namespace {
@@ -40,38 +37,6 @@ void requireTimer() {
 
 } // namespace
 
-TEST("a span around a draw is longer than an empty one and no longer than the CPU measured") {
-    LateDraw draw;
-    requireTimer();
-    untilLate([&](int steps) {
-        TimerRing ring(1);
-        const uint64_t drawn = ring.slots() - 1;
-        for (uint64_t span = 0; span < drawn; ++span) {
-            ring.start();
-            ring.stop();
-        }
-        const Clock::time_point from = Clock::now();
-        CHECK(ring.start() == drawn);
-        draw.run(steps);
-        ring.stop();
-        glFinish();
-        const uint64_t seen = nanosecondsSince(from);
-
-        uint64_t empty = UINT64_MAX;
-        for (uint64_t span = 0; span < drawn; ++span) {
-            const std::optional<TimerRing::Timed> timed = ring.read();
-            REQUIRE(timed);
-            CHECK(timed->span == span);
-            empty = std::min(empty, timed->nanoseconds);
-        }
-        const std::optional<TimerRing::Timed> timed = ring.read();
-        REQUIRE(timed);
-        CHECK(timed->span == drawn);
-        CHECK(timed->nanoseconds <= seen);
-        return empty < timed->nanoseconds;
-    });
-}
-
 TEST("a GPU clock places a span's stop after the CPU began the span and before the GPU was known to have finished it") {
     LateDraw draw;
     requireTimer();
@@ -92,34 +57,42 @@ TEST("a GPU clock places a span's stop after the CPU began the span and before t
     CHECK(*placed <= to + clock.error());
 }
 
-TEST("a timer ring reads finished spans in order, each once and without waiting") {
+TEST("a timer ring reads each finished span once, in order, with the time that the GPU took for it") {
     LateDraw draw;
     requireTimer();
     untilLate([&](int steps) {
         TimerRing ring(3);
-        const uint64_t first = ring.start();
+        const Clock::time_point from = Clock::now();
+        const uint64_t drawn = ring.start();
         draw.run(steps);
         ring.stop();
-        Fence drawn;
-        drawn.place();
-        const uint64_t second = ring.start();
+        Fence done;
+        done.place();
+        const uint64_t empty = ring.start();
         ring.stop();
-        const uint64_t third = ring.start();
-        const bool early = ring.read() || ring.read();
+        const uint64_t open = ring.start();
+        const bool early    = ring.read() || ring.read();
         // A read that waits for the draw finds it done every time.
-        if (drawn.passed()) return false;
+        if (done.passed()) return false;
         CHECK(!early);
 
         glFinish();
-        CHECK(readsNext(ring, first));
-        CHECK(readsNext(ring, second));
+        const uint64_t seen = nanosecondsSince(from);
+        const std::optional<TimerRing::Timed> first  = ring.read();
+        const std::optional<TimerRing::Timed> second = ring.read();
+        REQUIRE(first);
+        REQUIRE(second);
+        CHECK(first->span == drawn);
+        CHECK(second->span == empty);
+        CHECK(first->nanoseconds <= seen);
         CHECK(!ring.read());
         ring.stop();
         glFinish();
-        CHECK(readsNext(ring, third));
+        CHECK(readsNext(ring, open));
         CHECK(!ring.read());
         CHECK(ring.dropped() == 0u);
-        return true;
+        // An empty span may take as long as a draw of few steps.
+        return second->nanoseconds < first->nanoseconds;
     });
 }
 

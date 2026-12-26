@@ -1,7 +1,6 @@
 // What the draws of a vertex array reach, read back from a default framebuffer one row of pixels high.
 
 #include <cstdint>
-#include <functional>
 #include <string>
 
 #include "vkm_opengl/buffer/buffer.h"
@@ -10,12 +9,10 @@
 #include "vkm_opengl/vertex/vertex_array.h"
 
 #include "gpu/context.h"
-#include "refused.h"
 #include "vkm_test/check.h"
 #include "vkm_test/scratch.h"
 
 using namespace Vkm::OpenGL;
-using Vkm::OpenGLTest::REFUSED;
 
 namespace {
 
@@ -49,7 +46,7 @@ std::string row() {
 
 } // namespace
 
-TEST("an indexed draw starts at the first index and adds the base vertex that it is given") {
+TEST("a draw reaches the vertices that it is given and no others") {
     Vkm::OpenGLTest::requireDefaultFramebuffer(PIXELS, 1);
     glViewport(0, 0, PIXELS, 1);
     const Shader points(rowFolder());
@@ -59,45 +56,23 @@ TEST("an indexed draw starts at the first index and adds the base vertex that it
     const Buffer indexBuffer("indices", sizeof(indices), indices);
     VertexArray array("row");
     array.setIndexBuffer(indexBuffer);
-
-    const auto drawnFrom = [&array](uint32_t firstIndex, int32_t baseVertex) {
-        constexpr uint32_t ONE_POINT = 1;
+    const auto drawn = [](const auto& draw) {
         clearRow();
-        array.drawElementsBaseVertex(GL_POINTS, ONE_POINT, firstIndex, baseVertex);
+        draw();
         return row();
     };
-    CHECK(drawnFrom(2, 0) == "..#.");
-    CHECK(drawnFrom(1, 2) == "...#");
-}
+    CHECK(drawn([&] { array.drawElementsBaseVertex(GL_POINTS, 1, 2, 0); }) == "..#.");
+    CHECK(drawn([&] { array.drawElementsBaseVertex(GL_POINTS, 1, 1, 2); }) == "...#");
 
-TEST("a multi-draw draws each run of vertices and nothing between them") {
-    Vkm::OpenGLTest::requireDefaultFramebuffer(PIXELS, 1);
-    glViewport(0, 0, PIXELS, 1);
-    const Shader points(rowFolder());
-    points.bind();
-    const VertexArray array("row");
     const uint32_t firsts[2] = {0, 2};
     const uint32_t counts[2] = {1, 2};
-    clearRow();
-    array.multiDrawArrays(GL_POINTS, firsts, counts, 2);
-    CHECK(row() == "#.##");
-}
+    CHECK(drawn([&] { array.multiDrawArrays(GL_POINTS, firsts, counts, 2); }) == "#.##");
 
-TEST("an indirect multi-draw draws the commands of its span and none past it") {
-    Vkm::OpenGLTest::requireDefaultFramebuffer(PIXELS, 1);
-    glViewport(0, 0, PIXELS, 1);
-    const Shader points(rowFolder());
-    points.bind();
-    const uint32_t indices[PIXELS] = {0, 1, 2, 3};
-    const Buffer indexBuffer("indices", sizeof(indices), indices);
-    VertexArray array("row");
-    array.setIndexBuffer(indexBuffer);
     // One point each, at pixels 0, 2 and 3. The span holds the first two.
     const DrawElementsIndirectCommand commands[3] = {{1, 1, 0, 0, 0}, {1, 1, 2, 0, 0}, {1, 1, 3, 0, 0}};
     const Buffer list("commands", sizeof(commands), commands);
-    clearRow();
-    array.multiDrawElementsIndirect(GL_POINTS, list.span(0, 2 * sizeof(DrawElementsIndirectCommand)));
-    CHECK(row() == "#.#.");
+    const BufferSpan two = list.span(0, 2 * sizeof(DrawElementsIndirectCommand));
+    CHECK(drawn([&] { array.multiDrawElementsIndirect(GL_POINTS, two); }) == "#.#.");
 }
 
 TEST("an attribute has the kind that it was given, and a binding its divisor") {
@@ -120,43 +95,4 @@ TEST("an attribute has the kind that it was given, and a binding its divisor") {
     CHECK(attribute(0, GL_VERTEX_ATTRIB_ARRAY_DIVISOR) == 1);
     CHECK(attribute(1, GL_VERTEX_ATTRIB_ARRAY_DIVISOR) == 1);
     CHECK(attribute(2, GL_VERTEX_ATTRIB_ARRAY_DIVISOR) == 0);
-}
-
-TEST("an empty vertex array refuses a vertex buffer, an index buffer or a buffer of draws") {
-    const auto use = [](const std::function<void(VertexArray&)>& refused) {
-        return Vkm::Test::inChild([=] {
-            Vkm::OpenGLTest::requireDefaultFramebuffer(PIXELS, 1);
-            glViewport(0, 0, PIXELS, 1);
-            const Shader points(rowFolder());
-            points.bind();
-            VertexArray none;
-            clearRow();
-            refused(none);
-            CHECK(row() == "....");
-            CHECK(glGetError() == GL_NO_ERROR);
-        });
-    };
-    const uint32_t index = 0;
-    const DrawElementsIndirectCommand command{1, 1, 0, 0, 0};
-    Vkm::OpenGLTest::requireChildContext([] { Vkm::OpenGLTest::requireDefaultFramebuffer(PIXELS, 1); });
-    CHECK(use([](VertexArray& none) {
-        const Buffer vertices("vertices", 16);
-        none.setVertexBuffer(0, vertices.span(), 16);
-    }) == REFUSED);
-    CHECK(use([&](VertexArray& none) {
-        const Buffer indices("indices", sizeof(index), &index);
-        none.setIndexBuffer(indices);
-    }) == REFUSED);
-    CHECK(use([&](VertexArray& none) {
-        const Buffer commands("commands", sizeof(command), &command);
-        none.multiDrawElementsIndirect(GL_POINTS, commands.span());
-    }) == REFUSED);
-    const char* calls[] = {
-        "setVertexBuffer",
-        "setIndexBuffer",
-        "multiDrawElementsIndirect",
-    };
-    for (const char* call : calls) {
-        CHECK(Vkm::Test::countInLog(std::string(call) + " on a vertex array holding no name") == 1);
-    }
 }

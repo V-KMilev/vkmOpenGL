@@ -1,8 +1,10 @@
 // A timer ring on a stand-in driver, for what real drivers may not show: a timer that wraps or has no bits, and a span whose stop is not done.
 
 #include <chrono>
+#include <cstdint>
 #include <cstring>
 #include <map>
+#include <optional>
 #include <vector>
 
 #include "vkm_opengl/buffer/gpu_clock.h"
@@ -126,24 +128,12 @@ TEST("a timer ring does not ask for a span's time before the driver has it") {
     CHECK(g_waits == 0u);
 }
 
-TEST("a GPU clock places nothing before its first reading, and on a driver without a timer reads and places nothing") {
-    loadTimer(64);
-    GpuClock clock(cpuNow);
-    CHECK(!clock.place(0));
-    clock.follow();
-    CHECK(clock.place(0));
-    loadTimer(0);
-    GpuClock none(cpuNow);
-    none.follow();
-    CHECK(!none.place(0));
-    CHECK(g_readAt.empty());
-}
-
-TEST("a GPU clock places a time of the GPU's on the CPU's clock within its reading's error, either side of the reading and across the timer's wrap") {
+TEST("a GPU clock places the GPU's time on the CPU's clock, within the error that it gives") {
     loadTimer(36);
     // The reading ends 1000 ns before the timer wraps.
     g_clock = (GLuint64{1} << 36) - 1000 - static_cast<GLuint64>(g_readTakes.count());
     GpuClock clock(cpuNow);
+    CHECK(!clock.place(g_clock));
     clock.follow();
     const std::chrono::steady_clock::time_point read = g_cpu;
     CHECK(clock.error() == g_readTakes / 2);
@@ -156,7 +146,7 @@ TEST("a GPU clock places a time of the GPU's on the CPU's clock within its readi
     }
 }
 
-TEST("on a driver without a timer, a timer ring says so once and drops every span") {
+TEST("on a driver without a timer, a timer ring says so once, and neither it nor a GPU clock reads a time") {
     loadTimer(0);
     TimerRing ring(1);
     CHECK(g_queries.empty());
@@ -169,4 +159,9 @@ TEST("on a driver without a timer, a timer ring says so once and drops every spa
     g_passed = g_issued;
     CHECK(!ring.read());
     CHECK(g_issued == 0u);
+
+    GpuClock clock(cpuNow);
+    clock.follow();
+    CHECK(!clock.place(0));
+    CHECK(g_readAt.empty());
 }

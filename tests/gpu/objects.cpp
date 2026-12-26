@@ -1,10 +1,8 @@
 // How objects are made, moved, labeled and refused, and how textures, views and samplers sample.
 
-#include <EGL/egl.h>
-
-#include <algorithm>
 #include <array>
 #include <cstdint>
+#include <cstdio>
 #include <functional>
 #include <limits>
 #include <optional>
@@ -15,8 +13,6 @@
 #include "vkm_opengl/buffer/readback_buffer.h"
 #include "vkm_opengl/core/debug.h"
 #include "vkm_opengl/core/gl.h"
-#include "vkm_opengl/core/load.h"
-#include "vkm_opengl/core/object.h"
 #include "vkm_opengl/shader/compute_shader.h"
 #include "vkm_opengl/target/frame_buffer.h"
 #include "vkm_opengl/texture/multisample_texture.h"
@@ -75,13 +71,13 @@ Sampling trilinear(float anisotropy) {
 
 } // namespace
 
-TEST("an object that was moved from is empty and deletes nothing") {
+TEST("an object made by default, or moved from, is empty and deletes nothing") {
     Vkm::OpenGLTest::requireContext();
     std::optional<Buffer> from(std::in_place, "from", 16u);
     const uint32_t name = from->id();
     Buffer to(std::move(*from));
-    CHECK(from->id() == 0u);
     CHECK(from->size() == 0u);
+    CHECK(!from->span());
     CHECK(to.id() == name);
     CHECK(to.size() == 16u);
     from.reset();
@@ -95,44 +91,40 @@ TEST("an object that was moved from is empty and deletes nothing") {
     CHECK(assigned.id() == name);
     CHECK(glIsBuffer(replaced) == GL_FALSE);
     CHECK(glIsBuffer(name) == GL_TRUE);
-}
+    CHECK(Buffer().id() == 0u);
+    CHECK(VertexArray().id() == 0u);
+    CHECK(TextureView().id() == 0u);
 
-TEST("an object made by default is empty, and using it raises no OpenGL error") {
-    Vkm::OpenGLTest::requireContext();
-    const Texture texture;
-    const MultisampleTexture multisampled;
-    const TextureView view;
-    const Buffer buffer;
-    const VertexArray array;
-    const ReadbackBuffer readback;
-    CHECK(texture.id() == 0u);
-    CHECK(texture.width() == 0u);
-    CHECK(texture.layers() == 0u);
-    CHECK(multisampled.id() == 0u);
-    CHECK(multisampled.width() == 0u);
-    CHECK(view.id() == 0u);
-    CHECK(buffer.id() == 0u);
-    CHECK(!buffer.span());
-    CHECK(array.id() == 0u);
-    CHECK(readback.size() == 0u);
-    CHECK(readback.data() == nullptr);
+    Texture texture("texture", {GL_TEXTURE_2D, GL_RGBA8, 4, 4});
+    Texture noTexture;
+    const Texture movedTexture(std::move(texture));
+    CHECK(movedTexture.width() == 4u);
+    for (const Texture* empty : {&noTexture, &texture}) {
+        CHECK(empty->id() == 0u);
+        CHECK(empty->width() == 0u);
+        CHECK(empty->layers() == 0u);
+    }
 
-    // An empty sampler unbinds the one that the unit held.
-    const Sampler sampler("sampler", Sampling{});
-    const Sampler none;
-    sampler.bindSlot(4);
-    none.bindSlot(4);
-    GLint bound = -1;
-    glGetIntegeri_v(GL_SAMPLER_BINDING, 4, &bound);
-    CHECK(bound == 0);
+    MultisampleTexture multisampled("multisampled", GL_RGBA8, 4, 4, 2);
+    MultisampleTexture noMultisampled;
+    const MultisampleTexture movedMultisampled(std::move(multisampled));
+    CHECK(movedMultisampled.width() == 4u);
+    for (const MultisampleTexture* empty : {&noMultisampled, &multisampled}) {
+        CHECK(empty->id() == 0u);
+        CHECK(empty->width() == 0u);
+        CHECK(empty->height() == 0u);
+    }
 
-    // A call without a name would be a GL error.
-    Texture configured;
-    configured.setSampling(trilinear(2.0f));
-    CHECK(configured.sampling() == trilinear(2.0f));
-    TextureView configuredView;
-    configuredView.setSampling(trilinear(2.0f));
-    CHECK(configuredView.sampling() == trilinear(2.0f));
+    ReadbackBuffer readback("readback", 64);
+    ReadbackBuffer movedReadback(std::move(readback));
+    ReadbackBuffer assignedReadback("assigned", 16);
+    ReadbackBuffer noReadback;
+    assignedReadback = std::move(movedReadback);
+    CHECK(assignedReadback.size() == 64u);
+    for (const ReadbackBuffer* empty : {&noReadback, &readback, &movedReadback}) {
+        CHECK(empty->size() == 0u);
+        CHECK(empty->data() == nullptr);
+    }
     CHECK(glGetError() == GL_NO_ERROR);
 }
 
@@ -174,7 +166,7 @@ TEST("enableGLDebugLogging() turns on the driver's debug output and logs its mes
     CHECK(Vkm::Test::countInLog("[APPLICATION/ERROR/HIGH][ID:7] a message of the test") == 1);
 }
 
-TEST("each kind of texture has the storage that its shape asks for") {
+TEST("each kind of texture has the storage that it asks for") {
     Vkm::OpenGLTest::requireContext();
     const Texture flat("flat", {GL_TEXTURE_2D, GL_RG16F, 16, 8, 1, 3});
     const Texture layers("layers", {GL_TEXTURE_2D_ARRAY, GL_RGBA8, 8, 8, 5, 2});
@@ -201,71 +193,99 @@ TEST("each kind of texture has the storage that its shape asks for") {
     CHECK(cube.layers() == 6u);
     CHECK(cubes.layers() == 18u);
     CHECK(levelParameterOf(cubes.id(), 0, GL_TEXTURE_DEPTH) == 18);
+
+    const MultisampleTexture samples("samples", GL_RGBA16F, 8, 4, 4);
+    CHECK(parameterOf(samples.id(), GL_TEXTURE_TARGET) == GL_TEXTURE_2D_MULTISAMPLE);
+    CHECK(levelParameterOf(samples.id(), 0, GL_TEXTURE_SAMPLES) == 4);
+    CHECK(levelParameterOf(samples.id(), 0, GL_TEXTURE_FIXED_SAMPLE_LOCATIONS) == GL_TRUE);
+    CHECK(samples.width() == 8u);
+    CHECK(samples.samples() == 4u);
 }
 
-TEST("a multisampled texture has the samples that it was asked for, at fixed places") {
+TEST("a texture, a view and a sampler each sample as they were last set") {
     Vkm::OpenGLTest::requireContext();
-    const MultisampleTexture texture("target", GL_RGBA16F, 8, 4, 4);
-    CHECK(parameterOf(texture.id(), GL_TEXTURE_TARGET) == GL_TEXTURE_2D_MULTISAMPLE);
-    CHECK(levelParameterOf(texture.id(), 0, GL_TEXTURE_SAMPLES) == 4);
-    CHECK(levelParameterOf(texture.id(), 0, GL_TEXTURE_FIXED_SAMPLE_LOCATIONS) == GL_TRUE);
-    CHECK(texture.width() == 8u);
-    CHECK(texture.samples() == 4u);
-}
+    // One field changes at a time, so that each alone reaches OpenGL.
+    struct Row {
+        GLenum Sampling::* field;
+        GLenum             value;
+        GLenum             parameter;
+        GLint              read;
+    };
+    const Row rows[] = {
+        {&Sampling::wrapS, GL_MIRRORED_REPEAT, GL_TEXTURE_WRAP_S, GL_MIRRORED_REPEAT},
+        {&Sampling::wrapT, GL_CLAMP_TO_BORDER, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_BORDER},
+        {&Sampling::wrapR, GL_MIRRORED_REPEAT, GL_TEXTURE_WRAP_R, GL_MIRRORED_REPEAT},
+        {&Sampling::minFilter, GL_NEAREST, GL_TEXTURE_MIN_FILTER, GL_NEAREST},
+        {&Sampling::magFilter, GL_NEAREST, GL_TEXTURE_MAG_FILTER, GL_NEAREST},
+        {&Sampling::compare, GL_LEQUAL, GL_TEXTURE_COMPARE_MODE, GL_COMPARE_REF_TO_TEXTURE},
+        {&Sampling::compare, GL_GREATER, GL_TEXTURE_COMPARE_FUNC, GL_GREATER},
+        {&Sampling::compare, GL_NONE, GL_TEXTURE_COMPARE_MODE, GL_NONE},
+    };
+    Texture depth("depth", {GL_TEXTURE_2D, GL_DEPTH_COMPONENT32F, 4, 4});
+    Sampling sampling;
+    for (const Row& row : rows) {
+        std::printf("  parameter 0x%x\n", row.parameter);
+        sampling.*row.field = row.value;
+        depth.setSampling(sampling);
+        CHECK(depth.sampling() == sampling);
+        CHECK(parameterOf(depth.id(), row.parameter) == row.read);
+        const Texture made("made", depth.shape(), sampling);
+        CHECK(parameterOf(made.id(), row.parameter) == row.read);
+        const Sampler sampler("sampler", sampling);
+        GLint read = 0;
+        glGetSamplerParameteriv(sampler.id(), row.parameter, &read);
+        CHECK(read == row.read);
+    }
 
-TEST("a texture samples as it was last set, and a view of it has a sampling of its own") {
-    Vkm::OpenGLTest::requireContext();
-    Sampling repeating;
-    repeating.wrapS     = GL_REPEAT;
-    repeating.wrapT     = GL_MIRRORED_REPEAT;
-    repeating.magFilter = GL_NEAREST;
-    Texture texture("texture", {GL_TEXTURE_2D, GL_RGBA8, 4, 4, 1, 3}, repeating);
-    CHECK(parameterOf(texture.id(), GL_TEXTURE_WRAP_S) == GL_REPEAT);
-    CHECK(parameterOf(texture.id(), GL_TEXTURE_WRAP_T) == GL_MIRRORED_REPEAT);
-    CHECK(parameterOf(texture.id(), GL_TEXTURE_MAG_FILTER) == GL_NEAREST);
+    // Set without the library's knowledge, so its own repeated set makes no GL call.
+    glTextureParameteri(depth.id(), GL_TEXTURE_WRAP_S, GL_CLAMP_TO_BORDER);
+    depth.setSampling(sampling);
+    CHECK(parameterOf(depth.id(), GL_TEXTURE_WRAP_S) == GL_CLAMP_TO_BORDER);
 
-    texture.setSampling(trilinear(1.0f));
-    CHECK(parameterOf(texture.id(), GL_TEXTURE_WRAP_S) == GL_CLAMP_TO_EDGE);
-    CHECK(parameterOf(texture.id(), GL_TEXTURE_MIN_FILTER) == GL_LINEAR_MIPMAP_LINEAR);
-    CHECK(texture.sampling() == trilinear(1.0f));
-
-    TextureView view("view", texture, GL_SRGB8_ALPHA8, 1, 2, repeating);
-    CHECK(parameterOf(view.id(), GL_TEXTURE_WRAP_S) == GL_REPEAT);
+    Texture texture("texture", {GL_TEXTURE_2D_ARRAY, GL_RGBA8, 16, 16, 2, 5});
+    TextureView view("view", texture, GL_SRGB8_ALPHA8, 0, 5, sampling);
+    CHECK(parameterOf(view.id(), GL_TEXTURE_WRAP_S) == GL_MIRRORED_REPEAT);
     CHECK(parameterOf(texture.id(), GL_TEXTURE_WRAP_S) == GL_CLAMP_TO_EDGE);
     view.setSampling(Sampling{});
     CHECK(parameterOf(view.id(), GL_TEXTURE_WRAP_S) == GL_CLAMP_TO_EDGE);
+    texture.setSwizzle({GL_RED, GL_RED, GL_RED, GL_ONE});
+    std::array<GLint, 4> swizzle = {};
+    glGetTextureParameteriv(texture.id(), GL_TEXTURE_SWIZZLE_RGBA, swizzle.data());
+    CHECK(swizzle == std::array<GLint, 4>{GL_RED, GL_RED, GL_RED, GL_ONE});
 
-    // Set without the library's knowledge, so its own repeated set makes no GL call.
-    glTextureParameteri(texture.id(), GL_TEXTURE_WRAP_S, GL_REPEAT);
-    texture.setSampling(trilinear(1.0f));
-    CHECK(parameterOf(texture.id(), GL_TEXTURE_WRAP_S) == GL_REPEAT);
-}
+    // An empty sampler unbinds the one that the unit held, and an empty texture keeps what it is set to.
+    const Sampler sampler("sampler", sampling);
+    const auto bound = [] {
+        GLint name = -1;
+        glGetIntegeri_v(GL_SAMPLER_BINDING, 4, &name);
+        return static_cast<GLuint>(name);
+    };
+    sampler.bindSlot(4);
+    CHECK(bound() == sampler.id());
+    Sampler().bindSlot(4);
+    CHECK(bound() == 0u);
+    Texture noTexture;
+    TextureView noView;
+    noTexture.setSampling(sampling);
+    noView.setSampling(sampling);
+    CHECK(noTexture.sampling() == sampling);
+    CHECK(noView.sampling() == sampling);
+    CHECK(glGetError() == GL_NO_ERROR);
 
-TEST("a sampling that changes in one field alone reaches OpenGL") {
-    Vkm::OpenGLTest::requireContext();
-    Texture  texture("texture", {GL_TEXTURE_2D, GL_DEPTH_COMPONENT32F, 4, 4});
-    Sampling sampling;
-    sampling.wrapS = GL_REPEAT;
-    texture.setSampling(sampling);
-    CHECK(parameterOf(texture.id(), GL_TEXTURE_WRAP_S) == GL_REPEAT);
-    sampling.wrapT = GL_REPEAT;
-    texture.setSampling(sampling);
-    CHECK(parameterOf(texture.id(), GL_TEXTURE_WRAP_T) == GL_REPEAT);
-    sampling.wrapR = GL_REPEAT;
-    texture.setSampling(sampling);
-    CHECK(parameterOf(texture.id(), GL_TEXTURE_WRAP_R) == GL_REPEAT);
-    sampling.minFilter = GL_NEAREST;
-    texture.setSampling(sampling);
-    CHECK(parameterOf(texture.id(), GL_TEXTURE_MIN_FILTER) == GL_NEAREST);
-    sampling.magFilter = GL_NEAREST;
-    texture.setSampling(sampling);
-    CHECK(parameterOf(texture.id(), GL_TEXTURE_MAG_FILTER) == GL_NEAREST);
-    sampling.compare = GL_LEQUAL;
-    texture.setSampling(sampling);
-    CHECK(parameterOf(texture.id(), GL_TEXTURE_COMPARE_MODE) == GL_COMPARE_REF_TO_TEXTURE);
-    sampling.compare = GL_GREATER;
-    texture.setSampling(sampling);
-    CHECK(parameterOf(texture.id(), GL_TEXTURE_COMPARE_FUNC) == GL_GREATER);
+    if (maxSupportedAnisotropy() < 4.0f) Vkm::Test::skip("the driver filters at less than 4x");
+    texture.setSampling(trilinear(2.0f));
+    CHECK(sampledAnisotropy(texture.id()) == 2.0f);
+    texture.setSampling(trilinear(1e6f));
+    CHECK(sampledAnisotropy(texture.id()) == maxSupportedAnisotropy());
+    CHECK(texture.sampling().maxAnisotropy == 1e6f);
+    texture.setSampling(trilinear(0.5f));
+    CHECK(sampledAnisotropy(texture.id()) == 1.0f);
+    view.setSampling(trilinear(4.0f));
+    CHECK(sampledAnisotropy(view.id()) == 4.0f);
+    Sampling levelZero = trilinear(4.0f);
+    levelZero.minFilter = GL_LINEAR;
+    view.setSampling(levelZero);
+    CHECK(sampledAnisotropy(view.id()) == 1.0f);
 }
 
 TEST("a view has the levels and the format it is made with, for every layer of its texture") {
@@ -293,94 +313,6 @@ TEST("a view has the levels and the format it is made with, for every layer of i
     CHECK(parameterOf(cubeFaces.id(), GL_TEXTURE_VIEW_NUM_LAYERS) == 12);
     CHECK(parameterOf(slices.id(), GL_TEXTURE_VIEW_NUM_LAYERS) == 1);
     CHECK(levelParameterOf(slices.id(), 0, GL_TEXTURE_DEPTH) == 4);
-}
-
-TEST("a texture uses the anisotropy asked for, up to the driver's limit and only with a mip filter") {
-    Vkm::OpenGLTest::requireContext();
-    if (maxSupportedAnisotropy() < 4.0f) Vkm::Test::skip("the driver filters at less than 4x");
-    Texture texture("texture", {GL_TEXTURE_2D_ARRAY, GL_RGBA8, 16, 16, 2, 5}, trilinear(2.0f));
-    CHECK(sampledAnisotropy(texture.id()) == 2.0f);
-    texture.setSampling(trilinear(1e6f));
-    CHECK(sampledAnisotropy(texture.id()) == maxSupportedAnisotropy());
-    CHECK(texture.sampling().maxAnisotropy == 1e6f);
-    texture.setSampling(trilinear(0.5f));
-    CHECK(sampledAnisotropy(texture.id()) == 1.0f);
-
-    Sampling levelZero = trilinear(4.0f);
-    levelZero.minFilter = GL_LINEAR;
-    TextureView view("view", texture, GL_SRGB8_ALPHA8, 0, 5, levelZero);
-    CHECK(sampledAnisotropy(view.id()) == 1.0f);
-    view.setSampling(trilinear(4.0f));
-    CHECK(sampledAnisotropy(view.id()) == 4.0f);
-}
-
-TEST("a sampler reads as its sampling says and compares only when it is made to") {
-    Vkm::OpenGLTest::requireContext();
-    const auto parameter = [](const Sampler& sampler, GLenum name) {
-        GLint value = 0;
-        glGetSamplerParameteriv(sampler.id(), name, &value);
-        return value;
-    };
-    Sampling shadow;
-    shadow.compare = GL_LEQUAL;
-    shadow.wrapR   = GL_REPEAT;
-    const Sampler comparing("comparing", shadow);
-    const Sampler reading("reading", Sampling{});
-    CHECK(parameter(comparing, GL_TEXTURE_COMPARE_MODE) == GL_COMPARE_REF_TO_TEXTURE);
-    CHECK(parameter(comparing, GL_TEXTURE_COMPARE_FUNC) == GL_LEQUAL);
-    CHECK(parameter(comparing, GL_TEXTURE_WRAP_R) == GL_REPEAT);
-    CHECK(parameter(reading, GL_TEXTURE_COMPARE_MODE) == GL_NONE);
-    CHECK(parameter(reading, GL_TEXTURE_MIN_FILTER) == GL_LINEAR);
-
-    comparing.bindSlot(4);
-    GLint bound = 0;
-    glGetIntegeri_v(GL_SAMPLER_BINDING, 4, &bound);
-    CHECK(static_cast<GLuint>(bound) == comparing.id());
-}
-
-TEST("a clear fills every layer of a level") {
-    Vkm::OpenGLTest::requireContext();
-    Texture layers("layers", {GL_TEXTURE_2D_ARRAY, GL_RGBA8, 2, 2, 3});
-    const std::array<uint8_t, 4> gray = {9, 9, 9, 9};
-    layers.clear(0, GL_RGBA, GL_UNSIGNED_BYTE, gray.data());
-    std::array<uint8_t, 48> texels = {};
-    glGetTextureImage(layers.id(), 0, GL_RGBA, GL_UNSIGNED_BYTE, sizeof(texels), texels.data());
-    CHECK(std::count(texels.begin(), texels.end(), 9) == 48);
-}
-
-TEST("an image is bound with every layer of its level") {
-    Vkm::OpenGLTest::requireContext();
-    const Texture layers("layers", {GL_TEXTURE_2D_ARRAY, GL_RGBA8, 2, 2, 3});
-    layers.bindImage(2, GL_READ_ONLY);
-    GLint name    = 0;
-    GLint layered = GL_FALSE;
-    glGetIntegeri_v(GL_IMAGE_BINDING_NAME, 2, &name);
-    glGetIntegeri_v(GL_IMAGE_BINDING_LAYERED, 2, &layered);
-    CHECK(static_cast<GLuint>(name) == layers.id());
-    CHECK(layered == GL_TRUE);
-}
-
-TEST("a texture that was moved from has no size") {
-    Vkm::OpenGLTest::requireContext();
-    Texture texture("texture", {GL_TEXTURE_2D, GL_RGBA8, 4, 4});
-    MultisampleTexture multisampled("multisampled", GL_RGBA8, 4, 4, 2);
-    const Texture movedTexture(std::move(texture));
-    const MultisampleTexture movedMultisampled(std::move(multisampled));
-    CHECK(texture.width() == 0u);
-    CHECK(texture.layers() == 0u);
-    CHECK(multisampled.width() == 0u);
-    CHECK(multisampled.height() == 0u);
-    CHECK(movedTexture.width() == 4u);
-    CHECK(movedMultisampled.width() == 4u);
-}
-
-TEST("a texture has the swizzle that it is given") {
-    Vkm::OpenGLTest::requireContext();
-    Texture texture("gray", {GL_TEXTURE_2D, GL_R8, 4, 4});
-    texture.setSwizzle({GL_RED, GL_RED, GL_RED, GL_ONE});
-    std::array<GLint, 4> swizzle = {};
-    glGetTextureParameteriv(texture.id(), GL_TEXTURE_SWIZZLE_RGBA, swizzle.data());
-    CHECK(swizzle == std::array<GLint, 4>{GL_RED, GL_RED, GL_RED, GL_ONE});
 }
 
 TEST("a multisampled texture or a view made from values that its header rules out is refused") {

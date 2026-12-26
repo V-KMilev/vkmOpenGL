@@ -4,12 +4,13 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <functional>
+#include <string>
 #include <vector>
 
 #include "vkm_opengl/buffer/block.h"
 #include "vkm_opengl/buffer/buffer.h"
-#include "vkm_opengl/buffer/readback_buffer.h"
 #include "vkm_opengl/buffer/stream_ring.h"
 #include "vkm_opengl/core/gl.h"
 #include "vkm_opengl/target/frame_buffer.h"
@@ -48,11 +49,11 @@ std::vector<uint8_t> texelsOf(const Texture& texture, uint32_t level, GLenum for
     return texels;
 }
 
-GLint attachedType(const FrameBuffer& framebuffer) {
-    GLint type = -1;
-    const GLenum asked = GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE;
-    glGetNamedFramebufferAttachmentParameteriv(framebuffer.id(), GL_COLOR_ATTACHMENT0, asked, &type);
-    return type;
+GLuint attachedTo(const FrameBuffer& framebuffer) {
+    GLint name = -1;
+    const GLenum asked = GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME;
+    glGetNamedFramebufferAttachmentParameteriv(framebuffer.id(), GL_COLOR_ATTACHMENT0, asked, &name);
+    return static_cast<GLuint>(name);
 }
 
 std::vector<uint8_t> bytesFrom(uint8_t first, size_t count) {
@@ -111,6 +112,20 @@ size_t texelAt(const Texture& texture, const TextureRegion& region, uint32_t x, 
     return 4 * (row * texture.width(region.level) + region.offset.x + x);
 }
 
+void checkTexelsUploaded(Texture& texture, const TextureRegion& region, uint32_t rowLength) {
+    // From the rectangle's first texel to its last, and no further.
+    const std::vector<uint8_t> pixels = bytesFrom(100, size_t{rowLength} * (region.size.y - 1) + region.size.x);
+    std::vector<std::vector<uint8_t>> held = chainOf(texture);
+    StreamRing ring;
+    texture.uploadRegion(region, GL_RED, GL_UNSIGNED_BYTE, streamed(ring, pixels), rowLength);
+    for (uint32_t y = 0; y < region.size.y; ++y) {
+        for (uint32_t x = 0; x < region.size.x; ++x) {
+            held[region.level][texelAt(texture, region, x, y)] = pixels[size_t{y} * rowLength + x];
+        }
+    }
+    CHECK(chainOf(texture) == held);
+}
+
 void checkBlocksUploaded(Texture& texture, const TextureRegion& region) {
     const GLenum format = texture.shape().format;
     const size_t across = blocksAcross(region.size.x);
@@ -131,55 +146,33 @@ void checkBlocksUploaded(Texture& texture, const TextureRegion& region) {
 
 } // namespace
 
-TEST("a block sends a value only when it changed") {
+TEST("a block sends its value when it changed, and always knows what the GPU holds") {
     Vkm::OpenGLTest::requireContext();
+    constexpr size_t PREFIX = 2 * sizeof(uint32_t);
     Block<Counted> block("counted");
     CHECK(block.buffer().id() == 0u);
-    const Counted first  = {1, {2, 3, 4, 5}};
-    const Counted second = {2, {6, 7, 8, 9}};
 
-    block.send(first);
+    // The first send makes the buffer from the whole block.
+    const Counted first = {1, {2, 3, 4, 5}};
+    block.sendPrefix(first, PREFIX);
     REQUIRE(block.buffer().id() != 0u);
-    CHECK(held(block).count == 1u);
+    CHECK(held(block).items[3] == 5u);
+    // Equals what the block would think that the GPU holds if it had kept only the prefix.
+    block.send(Counted{1, {2, 0, 0, 0}});
+    CHECK(held(block).items[3] == 0u);
+
+    const Counted second = {2, {6, 7, 8, 9}};
     block.send(second);
     CHECK(held(block).count == 2u);
     CHECK(held(block).items[3] == 9u);
 
-    // Written without the block's knowledge, so it does not send its last value again.
+    // Written without the block's knowledge, so that a value shows only if it is sent.
     glNamedBufferSubData(block.buffer().id(), 0, sizeof(first), &first);
     block.send(second);
     CHECK(held(block).count == 1u);
-}
-
-TEST("after a block sends a prefix, it still knows exactly what the GPU holds") {
-    Vkm::OpenGLTest::requireContext();
-    Block<Counted> block("counted");
-
-    // The first send makes the buffer from the whole block.
-    const Counted first = {1, {7, 8, 9, 10}};
-    block.sendPrefix(first, sizeof(uint32_t) * 2);
-
-    // Equals what the block's copy would hold if the first send had copied only its prefix.
-    const Counted longer = {1, {7, 0, 0, 0}};
-    block.sendPrefix(longer, sizeof(Counted));
-    const Counted gpu = held(block);
-    CHECK(gpu.count == 1u);
-    CHECK(gpu.items[1] == 0u);
-    CHECK(gpu.items[3] == 0u);
-}
-
-TEST("sending a prefix of a block ignores a change past the prefix") {
-    Vkm::OpenGLTest::requireContext();
-    Block<Counted> block("counted");
-    const Counted first = {1, {7, 8, 9, 10}};
-    block.sendPrefix(first, sizeof(uint32_t) * 2);
-
-    // Written without the block's knowledge, so the next value shows only if it is sent.
-    const Counted behind = {5, {5, 5, 5, 5}};
-    glNamedBufferSubData(block.buffer().id(), 0, sizeof(behind), &behind);
-    const Counted pastPrefix = {1, {7, 0, 0, 0}};
-    block.sendPrefix(pastPrefix, sizeof(uint32_t) * 2);
-    CHECK(held(block).count == 5u);
+    const Counted pastPrefix = {2, {6, 0, 0, 0}};
+    block.sendPrefix(pastPrefix, PREFIX);
+    CHECK(held(block).count == 1u);
 }
 
 TEST("an upload fills one whole level of any kind of texture") {
@@ -198,118 +191,54 @@ TEST("an upload fills one whole level of any kind of texture") {
         texture->upload(level, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
         CHECK(texelsOf(*texture, level) == pixels);
     }
+
+    Texture blocks("blocks", {GL_TEXTURE_2D, GL_COMPRESSED_RED_RGTC1, 4, 4});
+    const std::vector<uint8_t> white = solidBlocks(GL_COMPRESSED_RED_RGTC1, 255, 1);
+    blocks.uploadCompressed(0, white.data(), byteCount(white));
+    CHECK(texelsOf(blocks, 0, GL_RED) == std::vector<uint8_t>(16, 255));
 }
 
 TEST("uploading a rectangle changes only the texels inside it") {
     Vkm::OpenGLTest::requireContext();
-    Texture texture("texture", {GL_TEXTURE_2D, GL_R8, 5, 4, 1, 2});
-    const std::vector<uint8_t> before = bytesFrom(1, 20);
-    const uint8_t below = 50;
-    texture.upload(0, GL_RED, GL_UNSIGNED_BYTE, before.data());
-    texture.clear(1, GL_RED, GL_UNSIGNED_BYTE, &below);
-
-    StreamRing ring;
-    TextureRegion square;
-    square.offset = {1, 1};
-    square.size   = {2, 2};
-    texture.uploadRegion(square, GL_RED, GL_UNSIGNED_BYTE, streamed(ring, {101, 102, 103, 104}), 2);
-    const std::vector<uint8_t> held = {
-        1,  2,   3,   4,  5,
-        6,  101, 102, 9,  10,
-        11, 103, 104, 14, 15,
-        16, 17,  18,  19, 20,
-    };
-    CHECK(texelsOf(texture, 0, GL_RED) == held);
-    CHECK(texelsOf(texture, 1, GL_RED) == std::vector<uint8_t>(4, below));
-}
-
-TEST("a rectangle can be uploaded out of a wider image, and the next upload is not affected") {
-    Vkm::OpenGLTest::requireContext();
-    // What the level should end up with. With GL's own alignment of 4, each row would be read one byte longer.
-    const std::vector<uint8_t> image = bytesFrom(1, 7 * 4);
-    const Buffer held("image", byteCount(image), image.data());
-    Texture texture("texture", {GL_TEXTURE_2D, GL_R8, 7, 4});
-    texture.clear(0, GL_RED, GL_UNSIGNED_BYTE, nullptr);
-
-    TextureRegion part;
-    part.offset = {2, 1};
-    part.size   = {3, 2};
-    // From the rectangle's first texel to its last, and no further.
-    texture.uploadRegion(part, GL_RED, GL_UNSIGNED_BYTE, held.span(7 + 2, 7 + 3), 7);
-    const std::vector<uint8_t> shown = {
-        0, 0, 0,  0,  0,  0, 0,
-        0, 0, 10, 11, 12, 0, 0,
-        0, 0, 17, 18, 19, 0, 0,
-        0, 0, 0,  0,  0,  0, 0,
-    };
-    CHECK(texelsOf(texture, 0, GL_RED) == shown);
-
-    // Read seven apart, as the rectangle's rows were, they would be 1, 2, 3, then 8, 9, 10.
-    Texture narrow("narrow", {GL_TEXTURE_2D, GL_R8, 3, 3});
-    narrow.upload(0, GL_RED, GL_UNSIGNED_BYTE, image.data());
-    CHECK(texelsOf(narrow, 0, GL_RED) == bytesFrom(1, 9));
-}
-
-TEST("a rectangle uploaded to one layer, face or slice changes only that one") {
-    Vkm::OpenGLTest::requireContext();
+    // The levels of the first are 7x4, 3x2 and 1x1.
+    Texture flat("flat", {GL_TEXTURE_2D, GL_R8, 7, 4, 1, 3});
     Texture layers("layers", {GL_TEXTURE_2D_ARRAY, GL_R8, 2, 2, 3});
     Texture cube("cube", {GL_TEXTURE_CUBE_MAP, GL_R8, 2, 2});
     Texture cubes("cubes", {GL_TEXTURE_CUBE_MAP_ARRAY, GL_R8, 2, 2, 2});
     Texture volume("volume", {GL_TEXTURE_3D, GL_R8, 2, 2, 4});
-    const uint8_t texel = 9;
-    StreamRing ring;
-    for (Texture* texture : {&layers, &cube, &cubes, &volume}) {
-        texture->clear(0, GL_RED, GL_UNSIGNED_BYTE, nullptr);
-        // Neither the first layer nor the last.
-        TextureRegion second;
-        second.layer  = texture->layers(0) - 2;
-        second.offset = {1, 0};
-        second.size   = {1, 1};
-        texture->uploadRegion(second, GL_RED, GL_UNSIGNED_BYTE, streamed(ring, {texel}), 1);
-        std::vector<uint8_t> held(size_t{4} * texture->layers(0), 0);
-        held[size_t{4} * second.layer + 1] = texel;
-        CHECK(texelsOf(*texture, 0, GL_RED) == held);
+    for (Texture* texture : {&flat, &layers, &cube, &cubes, &volume}) {
+        for (uint32_t level = 0; level < texture->shape().levels; ++level) {
+            texture->clear(level, GL_RED, GL_UNSIGNED_BYTE, nullptr);
+        }
     }
-}
 
-TEST("a rectangle at the edge of a level lands in its place") {
-    Vkm::OpenGLTest::requireContext();
-    Texture texture("texture", {GL_TEXTURE_2D, GL_R8, 4, 3, 1, 3});
-    texture.clear(0, GL_RED, GL_UNSIGNED_BYTE, nullptr);
-    StreamRing ring;
-    TextureRegion first;
-    first.size = {1, 1};
-    TextureRegion end;
-    end.offset = {2, 2};
-    end.size   = {2, 1};
-    texture.uploadRegion(first, GL_RED, GL_UNSIGNED_BYTE, streamed(ring, {1}), 1);
-    texture.uploadRegion(end, GL_RED, GL_UNSIGNED_BYTE, streamed(ring, {1, 2}), 2);
-    CHECK(texelsOf(texture, 0, GL_RED) == std::vector<uint8_t>{1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2});
+    struct Row {
+        const char*   what;
+        Texture&      texture;
+        TextureRegion region;  ///< {level, layer, offset, size}.
+        uint32_t      rowLength;
+    };
+    const Row rows[] = {
+        {"inside a level", flat, {0, 0, {1, 1}, {2, 2}}, 2},
+        {"the first texel", flat, {0, 0, {0, 0}, {1, 1}}, 1},
+        {"the last corner", flat, {0, 0, {5, 3}, {2, 1}}, 2},
+        {"the last level", flat, {2, 0, {0, 0}, {1, 1}}, 1},
+        {"a layer", layers, {0, 1, {1, 0}, {1, 1}}, 1},
+        {"a face", cube, {0, 4, {1, 0}, {1, 1}}, 1},
+        {"a face of the second cube", cubes, {0, 10, {1, 0}, {1, 1}}, 1},
+        {"a slice", volume, {0, 2, {1, 0}, {1, 1}}, 1},
+        {"a whole level, of an image one texel wider", flat, {0, 0, {0, 0}, {7, 4}}, 8},
+        {"out of an image of the level's width", flat, {0, 0, {2, 1}, {3, 2}}, 7},
+    };
+    for (const Row& row : rows) {
+        std::printf("  %s\n", row.what);
+        checkTexelsUploaded(row.texture, row.region, row.rowLength);
+    }
 
-    // The image is one texel wider than the rectangle.
-    TextureRegion whole;
-    whole.size = {4, 3};
-    texture.uploadRegion(whole, GL_RED, GL_UNSIGNED_BYTE, streamed(ring, bytesFrom(1, 5 * 3)), 5);
-    CHECK(texelsOf(texture, 0, GL_RED) == std::vector<uint8_t>{1, 2, 3, 4, 6, 7, 8, 9, 11, 12, 13, 14});
-
-    const uint8_t value = 7;
-    TextureRegion last;
-    last.level = 2;
-    last.size  = {1, 1};
-    texture.uploadRegion(last, GL_RED, GL_UNSIGNED_BYTE, streamed(ring, {value}), 1);
-    CHECK(texelsOf(texture, 2, GL_RED) == std::vector<uint8_t>{value});
-}
-
-TEST("a compressed upload fills a level with its blocks") {
-    Vkm::OpenGLTest::requireContext();
-    // Endpoint 0 is red 255, and every index is 0.
-    const std::array<uint8_t, 8> block = {255, 0, 0, 0, 0, 0, 0, 0};
-    Texture texture("blocks", {GL_TEXTURE_2D, GL_COMPRESSED_RED_RGTC1, 4, 4});
-    texture.uploadCompressed(0, block.data(), sizeof(block));
-    std::array<uint8_t, 16> red = {};
-    glGetTextureImage(texture.id(), 0, GL_RED, GL_UNSIGNED_BYTE, sizeof(red), red.data());
-    CHECK(red[0] == 255);
-    CHECK(red[15] == 255);
+    // Its rows are read as they are, not seven apart, and not four as GL's own alignment would have it.
+    Texture narrow("narrow", {GL_TEXTURE_2D, GL_R8, 3, 3});
+    narrow.upload(0, GL_RED, GL_UNSIGNED_BYTE, bytesFrom(1, 3 * 7).data());
+    CHECK(texelsOf(narrow, 0, GL_RED) == bytesFrom(1, 9));
 }
 
 TEST("a rectangle of any pixel format is uploaded from exactly its own bytes") {
@@ -347,7 +276,7 @@ TEST("a rectangle of any pixel format is uploaded from exactly its own bytes") {
     CHECK(glGetError() == GL_NO_ERROR);
 }
 
-TEST("a rectangle of compressed blocks changes only its own texels, also at a level's edges") {
+TEST("uploading a rectangle of compressed blocks changes only the texels inside it") {
     Vkm::OpenGLTest::requireContext();
     // {level, layer, offset, size}. The levels are 18x22, 9x11, 4x5, 2x2 and 1x1.
     const std::array<TextureRegion, 8> regions = {{
@@ -370,22 +299,14 @@ TEST("a rectangle of compressed blocks changes only its own texels, also at a le
             fillCounting(fresh);
             checkBlocksUploaded(fresh, region);
         }
-    }
-    CHECK(glGetError() == GL_NO_ERROR);
-}
-
-TEST("a rectangle of compressed blocks changes only the layer or the face it is for") {
-    Vkm::OpenGLTest::requireContext();
-    for (const GLenum format : {GL_COMPRESSED_RED_RGTC1, GL_COMPRESSED_RG_RGTC2}) {
         Texture flat("flat", {GL_TEXTURE_2D, format, 8, 8});
         Texture cube("cube", {GL_TEXTURE_CUBE_MAP, format, 8, 8});
         Texture cubes("cubes", {GL_TEXTURE_CUBE_MAP_ARRAY, format, 8, 8, 2});
-        fillCounting(flat);
-        fillCounting(cube);
-        fillCounting(cubes);
-        checkBlocksUploaded(flat, {0, 0, {4, 0}, {4, 4}});
-        checkBlocksUploaded(cube, {0, 4, {4, 0}, {4, 4}});
-        checkBlocksUploaded(cubes, {0, 10, {4, 0}, {4, 4}});
+        for (Texture* texture : {&flat, &cube, &cubes}) {
+            fillCounting(*texture);
+            // Neither the first face nor the last, where there are several.
+            checkBlocksUploaded(*texture, {0, texture->layers() * 2 / 3, {4, 0}, {4, 4}});
+        }
     }
     CHECK(glGetError() == GL_NO_ERROR);
 }
@@ -432,22 +353,20 @@ TEST("every compressed format of OpenGL's own takes blocks of the size that the 
     CHECK(glGetError() == GL_NO_ERROR);
 }
 
-TEST("a copy between textures writes only the layers asked for") {
+TEST("a copy between textures writes only the layers asked for, and a clear fills the whole level") {
     Vkm::OpenGLTest::requireContext();
     Texture from("from", {GL_TEXTURE_2D_ARRAY, GL_RGBA8, 2, 2, 3, 1});
     Texture to("to", {GL_TEXTURE_2D_ARRAY, GL_RGBA8, 2, 2, 3, 1});
     const std::vector<uint8_t> source = bytesFrom(1, 48);
-    const std::vector<uint8_t> zeros(48, 0);
     from.upload(0, GL_RGBA, GL_UNSIGNED_BYTE, source.data());
-    to.upload(0, GL_RGBA, GL_UNSIGNED_BYTE, zeros.data());
+    const std::array<uint8_t, 4> gray = {99, 99, 99, 99};
+    to.clear(0, GL_RGBA, GL_UNSIGNED_BYTE, gray.data());
+    std::vector<uint8_t> held(48, 99);
+    CHECK(texelsOf(to, 0) == held);
 
     to.copyFrom(from, 0, 0, 2, 1);
-    const std::vector<uint8_t> held = texelsOf(to, 0);
-    CHECK(std::vector<uint8_t>(held.begin(), held.begin() + 32) == std::vector<uint8_t>(32, 0));
-    CHECK(std::vector<uint8_t>(held.begin() + 32, held.end()) == std::vector<uint8_t>(
-        source.begin(),
-        source.begin() + 16
-    ));
+    std::copy(source.begin(), source.begin() + 16, held.begin() + 32);
+    CHECK(texelsOf(to, 0) == held);
 }
 
 TEST("a copy between buffers writes only the bytes asked for, and a clear fills the whole buffer") {
@@ -470,41 +389,33 @@ TEST("a copy between buffers writes only the bytes asked for, and a clear fills 
     CHECK(words[1] == filled);
 }
 
-TEST("a block refuses a prefix longer than itself and sends nothing") {
-    Vkm::OpenGLTest::requireChildContext();
-    const Vkm::Test::Ended ended = Vkm::Test::inChild([] {
-        Vkm::OpenGLTest::requireContext();
-        Block<Counted> block("block");
-        block.send(Counted{1, {1, 2, 3, 4}});
-        block.sendPrefix(Counted{2, {5, 6, 7, 8}}, sizeof(Counted) + 1);
-        const Counted counted = held(block);
-        CHECK(counted.count == 1u);
-        CHECK(counted.items[3] == 4u);
-        block.sendPrefix(Counted{2, {5, 6, 7, 8}}, sizeof(Counted));
-        CHECK(held(block).count == 2u);
-    });
-    CHECK(ended == REFUSED);
-    CHECK(Vkm::Test::countInLog("21 bytes read of a 20 byte block") == 1);
-}
-
-TEST("a buffer refuses a range past its end, a null pointer or a copy over what it reads") {
-    enum class Use { Write, Read, Span, Copy, CopySelf, WriteNull, ReadNull, ClearNone };
+TEST("a buffer or a stream refuses a range past its end, a null pointer or a copy over what it reads") {
+    enum class Use { Write, Read, Span, Copy, CopySelf, Patch, WriteNull, ReadNull };
     const auto use = [](Use what, uint32_t from, uint32_t at) {
         return Vkm::Test::inChild([=] {
             Vkm::OpenGLTest::requireContext();
-            std::array<uint8_t, 8> bytes = {};
+            const std::array<uint8_t, 8> zeros = {};
+            std::array<uint8_t, 8> bytes = zeros;
             const Buffer source("source", 8);
             Buffer buffer("buffer", 8);
+            StreamRing   ring;
+            DeviceStream stream("stream");
+            stream.upload(ring, zeros.data(), 8);
+            const uint32_t patch = 0x01010101;
             switch (what) {
                 case Use::Write:     buffer.update(bytes.data(), 4, at); break;
                 case Use::Read:      buffer.read(at, 4, bytes.data()); break;
                 case Use::Span:      CHECK(static_cast<bool>(buffer.span(at, 4)) == (at <= 4)); break;
                 case Use::Copy:      buffer.copyFrom(source.span(from, 4), at); break;
                 case Use::CopySelf:  buffer.copyFrom(buffer.span(from, 4), at); break;
+                case Use::Patch:     stream.patch(ring, at, &patch, 4); break;
                 case Use::WriteNull: buffer.update(nullptr, 4, at); break;
                 case Use::ReadNull:  buffer.read(at, 4, nullptr); break;
-                case Use::ClearNone: Buffer().clear(GL_R8UI, GL_RED_INTEGER, GL_UNSIGNED_BYTE, &bytes); break;
             }
+            // The stream's buffer is longer than what it holds, so GL itself refuses no patch just past that.
+            std::array<uint8_t, 8> streamed = {};
+            glGetNamedBufferSubData(stream.span().buffer, 0, 8, streamed.data());
+            CHECK((streamed != zeros) == (what == Use::Patch && at <= 4));
             CHECK(glGetError() == GL_NO_ERROR);
         });
     };
@@ -515,18 +426,20 @@ TEST("a buffer refuses a range past its end, a null pointer or a copy over what 
     REQUIRE(use(Use::Copy, 4, 4) == Vkm::Test::Ended::Returned);
     REQUIRE(use(Use::CopySelf, 0, 4) == Vkm::Test::Ended::Returned);
     REQUIRE(use(Use::CopySelf, 4, 0) == Vkm::Test::Ended::Returned);
+    REQUIRE(use(Use::Patch, 0, 4) == Vkm::Test::Ended::Returned);
     CHECK(use(Use::CopySelf, 1, 4) == REFUSED);
     CHECK(use(Use::CopySelf, 4, 1) == REFUSED);
-    CHECK(use(Use::ClearNone, 0, 0) == REFUSED);
     CHECK(use(Use::Write, 0, 5) == REFUSED);
     CHECK(use(Use::Read, 0, 5) == REFUSED);
     CHECK(use(Use::Span, 0, 5) == REFUSED);
     CHECK(use(Use::Copy, 0, 5) == REFUSED);
+    CHECK(use(Use::Patch, 0, 5) == REFUSED);
     // Adding the bytes to the offset wraps to a sum that would fit.
     CHECK(use(Use::Write, 0, 0xFFFFFFFEu) == REFUSED);
     CHECK(use(Use::Read, 0, 0xFFFFFFFEu) == REFUSED);
     CHECK(use(Use::Span, 0, 0xFFFFFFFEu) == REFUSED);
     CHECK(use(Use::Copy, 0, 0xFFFFFFFEu) == REFUSED);
+    CHECK(use(Use::Patch, 0, 0xFFFFFFFEu) == REFUSED);
     // Past the end too, so a null that is not refused first would be logged as that.
     CHECK(use(Use::WriteNull, 0, 5) == REFUSED);
     CHECK(use(Use::ReadNull, 0, 5) == REFUSED);
@@ -538,7 +451,7 @@ TEST("a buffer refuses a range past its end, a null pointer or a copy over what 
     CHECK(Vkm::Test::countInLog("a buffer read into nothing") == 1);
     CHECK(Vkm::Test::countInLog("copied over themselves, from 1 to 4") == 1);
     CHECK(Vkm::Test::countInLog("copied over themselves, from 4 to 1") == 1);
-    CHECK(Vkm::Test::countInLog("clear on a buffer holding no name") == 1);
+    CHECK(Vkm::Test::countInLog("overrun a 8 byte span") == 2);
 }
 
 TEST("a write, a read, a copy or a bind of no bytes does nothing") {
@@ -560,215 +473,177 @@ TEST("a write, a read, a copy or a bind of no bytes does nothing") {
     CHECK(Vkm::Test::logText().empty());
 }
 
-TEST("an upload refuses null pixels or a level that the texture does not have") {
-    const auto upload = [](uint32_t level, bool pixels, bool compressed) {
+TEST("an upload refuses a place that the texture does not have and bytes that do not fill it") {
+    using Upload = std::function<void(Texture&)>;
+    const auto use = [](const TextureShape& shape, const Upload& upload, bool lands) {
         return Vkm::Test::inChild([=] {
             Vkm::OpenGLTest::requireContext();
-            const std::array<uint8_t, 64> bytes = {};
-            Texture texture("target", {GL_TEXTURE_2D, GL_RGBA8, 2, 2, 1, 2});
-            const void* given = pixels ? bytes.data() : nullptr;
-            if (compressed) texture.uploadCompressed(level, given, 16);
-            else            texture.upload(level, GL_RGBA, GL_UNSIGNED_BYTE, given);
-            CHECK(glGetError() == GL_NO_ERROR);
-        });
-    };
-    Vkm::OpenGLTest::requireChildContext();
-    REQUIRE(upload(1, true, false) == Vkm::Test::Ended::Returned);
-    // Past the levels too, so a null that is not refused first would be logged as that.
-    CHECK(upload(2, false, false) == REFUSED);
-    CHECK(upload(2, false, true) == REFUSED);
-    CHECK(upload(2, true, false) == REFUSED);
-    CHECK(upload(2, true, true) == REFUSED);
-    CHECK(Vkm::Test::countInLog("given no pixels to upload") == 2);
-    CHECK(Vkm::Test::countInLog("level 2 of a texture with 2 levels") == 2);
-}
-
-TEST("uploadRegion() refuses a rectangle that does not fit or bytes that do not match it") {
-    using Use = std::function<void(Texture&)>;
-    const auto use = [](const Use& upload, bool lands) {
-        return Vkm::Test::inChild([=] {
-            Vkm::OpenGLTest::requireContext();
-            Texture texture("texture", {GL_TEXTURE_2D, GL_R8, 4, 3, 1, 2});
-            texture.clear(0, GL_RED, GL_UNSIGNED_BYTE, nullptr);
-            texture.clear(1, GL_RED, GL_UNSIGNED_BYTE, nullptr);
+            Texture texture("texture", shape);
+            if (shape.format == GL_R8) {
+                for (uint32_t level = 0; level < 2; ++level) texture.clear(level, GL_RED, GL_UNSIGNED_BYTE, nullptr);
+            } else {
+                fillCounting(texture);
+            }
+            const std::vector<std::vector<uint8_t>> before = chainOf(texture);
             upload(texture);
-            const bool kept = texelsOf(texture, 0, GL_RED) == std::vector<uint8_t>(12, 0)
-                && texelsOf(texture, 1, GL_RED) == std::vector<uint8_t>(2, 0);
-            CHECK(kept != lands);
+            CHECK((chainOf(texture) != before) == lands);
             CHECK(glGetError() == GL_NO_ERROR);
         });
     };
-    // Which bytes are given of a buffer of sixteen ones.
+    // Which bytes are given of a buffer of ones.
     struct Given {
         uint32_t offset;
         uint32_t bytes;
         uint32_t rowLength;
     };
-    const auto from = [](const TextureRegion& region, GLenum format, GLenum type, const Given& given) {
-        return [=](Texture& into) {
-            const Buffer ones("ones", 16, std::vector<uint8_t>(16, 1).data());
-            into.uploadRegion(region, format, type, ones.span(given.offset, given.bytes), given.rowLength);
+    const std::vector<uint8_t> ones(64, 1);
+    const auto pixelsAt = [&ones](const TextureRegion& region, GLenum format, GLenum type, const Given& given) {
+        return [=, &ones](Texture& into) {
+            const Buffer buffer("ones", byteCount(ones), ones.data());
+            into.uploadRegion(region, format, type, buffer.span(given.offset, given.bytes), given.rowLength);
         };
     };
-    const auto ofOnes = [&from](const TextureRegion& region) {
-        return from(region, GL_RED, GL_UNSIGNED_BYTE, {0, 16, region.size.x});
+    const auto redAt = [&pixelsAt](const TextureRegion& region) {
+        return pixelsAt(region, GL_RED, GL_UNSIGNED_BYTE, {0, 16, region.size.x});
     };
+    const auto blocksAt = [&ones](const TextureRegion& region, uint32_t bytes) {
+        return [=, &ones](Texture& into) {
+            const Buffer buffer("ones", byteCount(ones), ones.data());
+            into.uploadCompressedRegion(region, buffer.span(0, bytes));
+        };
+    };
+    const auto pixelsOf = [](uint32_t level, const void* given) {
+        return [=](Texture& into) { into.upload(level, GL_RED, GL_UNSIGNED_BYTE, given); };
+    };
+    const auto blocksOf = [](uint32_t level, const void* given, uint32_t bytes) {
+        return [=](Texture& into) { into.uploadCompressed(level, given, bytes); };
+    };
+    const TextureShape red = {GL_TEXTURE_2D, GL_R8, 4, 3, 1, 2};
+    // The levels are 10x6 and 5x3.
+    const TextureShape blocks = {GL_TEXTURE_2D_ARRAY, GL_COMPRESSED_RED_RGTC1, 10, 6, 2, 2};
+    // {level, layer, offset, size}.
     const TextureRegion texel  = {0, 0, {0, 0}, {1, 1}};
     const TextureRegion square = {0, 0, {0, 0}, {2, 2}};
-    Vkm::OpenGLTest::requireChildContext();
-    // {level, layer, offset, size}.
-    REQUIRE(use(ofOnes({0, 0, {2, 1}, {2, 2}}), true) == Vkm::Test::Ended::Returned);
-    CHECK(use(ofOnes({0, 0, {3, 0}, {2, 1}}), false) == REFUSED);
-    CHECK(use(ofOnes({0, 0, {0, 2}, {1, 2}}), false) == REFUSED);
-    CHECK(use(ofOnes({0, 0, {0xFFFFFFFFu, 0}, {2, 1}}), false) == REFUSED);
-    CHECK(use(ofOnes({1, 0, {1, 0}, {2, 1}}), false) == REFUSED);
-    CHECK(use(ofOnes({2, 0, {0, 0}, {1, 1}}), false) == REFUSED);
-    CHECK(use(ofOnes({0, 1, {0, 0}, {1, 1}}), false) == REFUSED);
-    CHECK(use(from(square, GL_RED, GL_UNSIGNED_BYTE, {0, 16, 1}), false) == REFUSED);
-    // The last row ends at its second texel, which is the fifth in all.
-    REQUIRE(use(from(square, GL_RED, GL_UNSIGNED_BYTE, {0, 5, 3}), true) == Vkm::Test::Ended::Returned);
-    CHECK(use(from(square, GL_RED, GL_UNSIGNED_BYTE, {0, 4, 3}), false) == REFUSED);
-    // 32 bits cannot count the texels of two such rows.
     const TextureRegion column = {0, 0, {0, 0}, {1, 3}};
-    CHECK(use(from(column, GL_RED, GL_UNSIGNED_BYTE, {0, 16, 0x80000000u}), false) == REFUSED);
-    // Each span is one byte short of a texel.
-    CHECK(use(from(texel, GL_RG, GL_UNSIGNED_BYTE, {0, 1, 1}), false) == REFUSED);
-    CHECK(use(from(texel, GL_RGB, GL_UNSIGNED_BYTE, {0, 2, 1}), false) == REFUSED);
-    CHECK(use(from(texel, GL_RGBA, GL_UNSIGNED_BYTE, {0, 3, 1}), false) == REFUSED);
-    CHECK(use(from(texel, GL_RED, GL_HALF_FLOAT, {0, 1, 1}), false) == REFUSED);
-    CHECK(use(from(texel, GL_RED, GL_FLOAT, {0, 3, 1}), false) == REFUSED);
-    CHECK(use(from(texel, GL_RGB, GL_UNSIGNED_INT_10F_11F_11F_REV, {0, 3, 1}), false) == REFUSED);
-    REQUIRE(use(from(texel, GL_RED, GL_UNSIGNED_INT, {4, 4, 1}), true) == Vkm::Test::Ended::Returned);
-    CHECK(use(from(texel, GL_RED, GL_UNSIGNED_INT, {2, 4, 1}), false) == REFUSED);
-    // GL itself would take the pixels, and compress them.
-    CHECK(use([&](Texture&) {
-        Texture blocks("blocks", {GL_TEXTURE_2D, GL_COMPRESSED_RED_RGTC1, 4, 4});
-        const std::array<uint8_t, 8> block = {};
-        blocks.uploadCompressed(0, block.data(), sizeof(block));
-        from({0, 0, {0, 0}, {4, 4}}, GL_RED, GL_UNSIGNED_BYTE, {0, 16, 4})(blocks);
-        std::array<uint8_t, 16> red = {};
-        glGetTextureImage(blocks.id(), 0, GL_RED, GL_UNSIGNED_BYTE, sizeof(red), red.data());
-        CHECK(red == std::array<uint8_t, 16>{});
-    }, false) == REFUSED);
-    CHECK(Vkm::Test::countInLog("a 2x1 rectangle at 3, 0 of a 4x3 level") == 1);
-    CHECK(Vkm::Test::countInLog("a 1x2 rectangle at 0, 2 of a 4x3 level") == 1);
-    CHECK(Vkm::Test::countInLog("a 2x1 rectangle at 4294967295, 0 of a 4x3 level") == 1);
-    CHECK(Vkm::Test::countInLog("a 2x1 rectangle at 1, 0 of a 2x1 level") == 1);
-    CHECK(Vkm::Test::countInLog("level 2 of a texture with 2 levels") == 1);
-    CHECK(Vkm::Test::countInLog("layer 1 of a level with 1 layers") == 1);
-    CHECK(Vkm::Test::countInLog("rows 1 texels apart read for a rectangle 2 wide") == 1);
-    CHECK(Vkm::Test::countInLog("4 bytes given for a 2x2 rectangle, whose rows 3 texels apart take 5") == 1);
-    CHECK(Vkm::Test::countInLog("rows 2147483648 texels apart take 4294967297") == 1);
-    CHECK(Vkm::Test::countInLog("given for a 1x1 rectangle") == 6);
-    CHECK(Vkm::Test::countInLog("given from byte 2 of a buffer, no multiple of the 4") == 1);
-    CHECK(Vkm::Test::countInLog("of 0x8dbb, which stores blocks") == 1);
-}
 
-TEST("a compressed upload refuses parts of blocks, a wrong number of bytes or a missing level") {
-    using Use = std::function<void(Texture&)>;
-    const auto use = [](const Use& upload, bool lands) {
-        return Vkm::Test::inChild([=] {
-            Vkm::OpenGLTest::requireContext();
-            // The levels are 10x6 and 5x3.
-            Texture texture("texture", {GL_TEXTURE_2D_ARRAY, GL_COMPRESSED_RED_RGTC1, 10, 6, 2, 2});
-            fillCounting(texture);
-            const std::vector<std::vector<uint8_t>> before = chainOf(texture);
-            upload(texture);
-            CHECK((chainOf(texture) == before) != lands);
-            CHECK(glGetError() == GL_NO_ERROR);
-        });
-    };
-    const std::vector<uint8_t> blocks = solidBlocks(GL_COMPRESSED_RED_RGTC1, 100, 64);
-    const auto ofBytes = [&blocks](const TextureRegion& region, uint32_t bytes) {
-        return [&blocks, region, bytes](Texture& into) {
-            const Buffer given("given", byteCount(blocks), blocks.data());
-            into.uploadCompressedRegion(region, given.span(0, bytes));
-        };
-    };
-    const auto levelOf = [&blocks](uint32_t bytes) {
-        const uint8_t* given = blocks.data();
-        return [=](Texture& into) { into.uploadCompressed(1, given, bytes); };
-    };
     Vkm::OpenGLTest::requireChildContext();
-    // {level, layer, offset, size}, and then the bytes given.
-    REQUIRE(use(ofBytes({0, 1, {4, 4}, {4, 2}}, 8), true) == Vkm::Test::Ended::Returned);
-    REQUIRE(use(levelOf(32), true) == Vkm::Test::Ended::Returned);
-    CHECK(use(ofBytes({0, 0, {2, 0}, {4, 4}}, 8), false) == REFUSED);
-    CHECK(use(ofBytes({0, 0, {0, 2}, {4, 4}}, 8), false) == REFUSED);
-    CHECK(use(ofBytes({0, 0, {0, 0}, {6, 4}}, 16), false) == REFUSED);
-    CHECK(use(ofBytes({0, 0, {0, 0}, {4, 3}}, 8), false) == REFUSED);
-    CHECK(use(ofBytes({0, 0, {8, 0}, {4, 4}}, 8), false) == REFUSED);
-    CHECK(use(ofBytes({2, 0, {0, 0}, {1, 1}}, 8), false) == REFUSED);
-    CHECK(use(ofBytes({0, 2, {0, 0}, {4, 4}}, 8), false) == REFUSED);
-    CHECK(use(ofBytes({0, 0, {0, 0}, {10, 6}}, 40), false) == REFUSED);
-    CHECK(use(ofBytes({0, 0, {0, 0}, {10, 6}}, 56), false) == REFUSED);
-    CHECK(use(levelOf(16), false) == REFUSED);
-    for (const bool whole : {false, true}) {
-        CHECK(use([&](Texture&) {
-            Texture texels("texels", {GL_TEXTURE_2D, GL_R8, 4, 4});
-            texels.clear(0, GL_RED, GL_UNSIGNED_BYTE, nullptr);
-            if (whole) texels.uploadCompressed(0, blocks.data(), 8);
-            else       ofBytes({0, 0, {0, 0}, {4, 4}}, 8)(texels);
-            CHECK(texelsOf(texels, 0, GL_RED) == std::vector<uint8_t>(16, 0));
-        }, false) == REFUSED);
+    REQUIRE(use(red, redAt({0, 0, {2, 1}, {2, 2}}), true) == Vkm::Test::Ended::Returned);
+    // The last row ends at its second texel, which is the fifth in all.
+    REQUIRE(use(red, pixelsAt(square, GL_RED, GL_UNSIGNED_BYTE, {0, 5, 3}), true) == Vkm::Test::Ended::Returned);
+    REQUIRE(use(red, pixelsAt(texel, GL_RED, GL_UNSIGNED_INT, {4, 4, 1}), true) == Vkm::Test::Ended::Returned);
+    REQUIRE(use(red, pixelsOf(1, ones.data()), true) == Vkm::Test::Ended::Returned);
+    REQUIRE(use(blocks, blocksAt({0, 1, {4, 4}, {4, 2}}, 8), true) == Vkm::Test::Ended::Returned);
+    REQUIRE(use(blocks, blocksOf(1, ones.data(), 32), true) == Vkm::Test::Ended::Returned);
+
+    struct Row {
+        const char*  told;
+        TextureShape shape;
+        Upload       upload;
+    };
+    const Row rows[] = {
+        {"a 2x1 rectangle at 3, 0 of a 4x3 level", red, redAt({0, 0, {3, 0}, {2, 1}})},
+        {"a 1x2 rectangle at 0, 2 of a 4x3 level", red, redAt({0, 0, {0, 2}, {1, 2}})},
+        {"a 2x1 rectangle at 4294967295, 0 of a 4x3 level", red, redAt({0, 0, {0xFFFFFFFFu, 0}, {2, 1}})},
+        {"a 2x1 rectangle at 1, 0 of a 2x1 level", red, redAt({1, 0, {1, 0}, {2, 1}})},
+        {"level 2 of a texture with 2 levels", red, redAt({2, 0, {0, 0}, {1, 1}})},
+        {"layer 1 of a level with 1 layers", red, redAt({0, 1, {0, 0}, {1, 1}})},
+        {"rows 1 texels apart read for a rectangle 2 wide", red, pixelsAt(square, GL_RED, GL_UNSIGNED_BYTE, {0, 16, 1})},
+        {"4 bytes given for a 2x2 rectangle, whose rows 3 texels apart take 5", red, pixelsAt(square, GL_RED, GL_UNSIGNED_BYTE, {0, 4, 3})},
+        // 32 bits cannot count the texels of two such rows.
+        {"rows 2147483648 texels apart take 4294967297", red, pixelsAt(column, GL_RED, GL_UNSIGNED_BYTE, {0, 16, 0x80000000u})},
+        {"1 bytes given for a 1x1 rectangle, whose rows 1 texels apart take 2", red, pixelsAt(texel, GL_RG, GL_UNSIGNED_BYTE, {0, 1, 1})},
+        {"2 bytes given for a 1x1 rectangle, whose rows 1 texels apart take 3", red, pixelsAt(texel, GL_RGB, GL_UNSIGNED_BYTE, {0, 2, 1})},
+        {"3 bytes given for a 1x1 rectangle, whose rows 1 texels apart take 4", red, pixelsAt(texel, GL_RGBA, GL_UNSIGNED_BYTE, {0, 3, 1})},
+        {"1 bytes given for a 1x1 rectangle, whose rows 1 texels apart take 2", red, pixelsAt(texel, GL_RED, GL_HALF_FLOAT, {0, 1, 1})},
+        {"3 bytes given for a 1x1 rectangle, whose rows 1 texels apart take 4", red, pixelsAt(texel, GL_RED, GL_FLOAT, {0, 3, 1})},
+        {"3 bytes given for a 1x1 rectangle, whose rows 1 texels apart take 4", red, pixelsAt(texel, GL_RGB, GL_UNSIGNED_INT_10F_11F_11F_REV, {0, 3, 1})},
+        {"given from byte 2 of a buffer, no multiple of the 4", red, pixelsAt(texel, GL_RED, GL_UNSIGNED_INT, {2, 4, 1})},
+        // GL itself would take the pixels, and compress them.
+        {"of 0x8dbb, which stores blocks", blocks, redAt({0, 0, {0, 0}, {4, 4}})},
+
+        {"a 4x4 rectangle at 2, 0 of a 10x6 level, which is not whole blocks", blocks, blocksAt({0, 0, {2, 0}, {4, 4}}, 8)},
+        {"a 4x4 rectangle at 0, 2 of a 10x6 level, which is not whole blocks", blocks, blocksAt({0, 0, {0, 2}, {4, 4}}, 8)},
+        {"a 6x4 rectangle at 0, 0 of a 10x6 level, which is not whole blocks", blocks, blocksAt({0, 0, {0, 0}, {6, 4}}, 16)},
+        {"a 4x3 rectangle at 0, 0 of a 10x6 level, which is not whole blocks", blocks, blocksAt({0, 0, {0, 0}, {4, 3}}, 8)},
+        {"a 4x4 rectangle at 8, 0 of a 10x6 level", blocks, blocksAt({0, 0, {8, 0}, {4, 4}}, 8)},
+        {"level 2 of a texture with 2 levels", blocks, blocksAt({2, 0, {0, 0}, {1, 1}}, 8)},
+        {"layer 2 of a level with 2 layers", blocks, blocksAt({0, 2, {0, 0}, {4, 4}}, 8)},
+        {"for a 10x6 rectangle, 1 deep, whose blocks take 48", blocks, blocksAt({0, 0, {0, 0}, {10, 6}}, 40)},
+        {"for a 10x6 rectangle, 1 deep, whose blocks take 48", blocks, blocksAt({0, 0, {0, 0}, {10, 6}}, 56)},
+        {"for a 5x3 rectangle, 2 deep, whose blocks take 32", blocks, blocksOf(1, ones.data(), 16)},
+        {"of 0x8229, which stores none", red, blocksAt({0, 0, {0, 0}, {4, 3}}, 8)},
+        {"of 0x8229, which stores none", red, blocksOf(0, ones.data(), 8)},
+
+        {"level 2 of a texture with 2 levels", red, pixelsOf(2, ones.data())},
+        {"level 2 of a texture with 2 levels", blocks, blocksOf(2, ones.data(), 8)},
+        // Past the levels too, so a null that is not refused first would be logged as that.
+        {"given no pixels to upload", red, pixelsOf(2, nullptr)},
+        {"given no pixels to upload", blocks, blocksOf(2, nullptr, 8)},
+    };
+    for (const Row& row : rows) {
+        std::printf("  %s\n", row.told);
+        const int before = Vkm::Test::countInLog(row.told);
+        CHECK(use(row.shape, row.upload, false) == REFUSED);
+        CHECK(Vkm::Test::countInLog(row.told) == before + 1);
     }
-    CHECK(Vkm::Test::countInLog("a 4x4 rectangle at 2, 0 of a 10x6 level, which is not whole blocks") == 1);
-    CHECK(Vkm::Test::countInLog("a 4x4 rectangle at 0, 2 of a 10x6 level, which is not whole blocks") == 1);
-    CHECK(Vkm::Test::countInLog("a 6x4 rectangle at 0, 0 of a 10x6 level, which is not whole blocks") == 1);
-    CHECK(Vkm::Test::countInLog("a 4x3 rectangle at 0, 0 of a 10x6 level, which is not whole blocks") == 1);
-    CHECK(Vkm::Test::countInLog("a 4x4 rectangle at 8, 0 of a 10x6 level") == 1);
-    CHECK(Vkm::Test::countInLog("which is not whole blocks") == 4);
-    CHECK(Vkm::Test::countInLog("level 2 of a texture with 2 levels") == 1);
-    CHECK(Vkm::Test::countInLog("layer 2 of a level with 2 layers") == 1);
-    CHECK(Vkm::Test::countInLog("for a 10x6 rectangle, 1 deep, whose blocks take 48") == 2);
-    CHECK(Vkm::Test::countInLog("for a 5x3 rectangle, 2 deep, whose blocks take 32") == 1);
-    CHECK(Vkm::Test::countInLog("of 0x8229, which stores none") == 2);
 }
 
-TEST("a clear, a copy, an image or an attachment refuses a level or a layer that does not exist") {
-    enum class Use { Clear, Copy, Image, Attach, AttachLayer };
+TEST("a level or a layer that a texture does not have is refused, and what is attached stays so") {
+    enum class Use { Clear, Copy, View, Image, Attach, AttachLayer, AttachEmpty, AttachNoSamples };
+    // A view takes a count of levels in place of a layer.
     const auto use = [](Use what, uint32_t level, uint32_t layer) {
         return Vkm::Test::inChild([=] {
             Vkm::OpenGLTest::requireContext();
             Texture array("array", {GL_TEXTURE_2D_ARRAY, GL_RGBA8, 2, 2, 2, 2});
-            const uint32_t zero = 0;
             FrameBuffer  target("target");
-            const GLenum point = GL_COLOR_ATTACHMENT0;
+            const GLenum point  = GL_COLOR_ATTACHMENT0;
+            const bool fits     = level == 1 && layer == 1;
+            const bool attaches = fits && (what == Use::Attach || what == Use::AttachLayer);
             {
                 // When it is deleted it is detached again, unless a refused attach took its place in what the library remembers.
                 const Texture first("first", {GL_TEXTURE_2D, GL_RGBA8, 2, 2});
                 target.attach(point, first);
                 switch (what) {
-                    case Use::Clear:       array.clear(level, GL_RGBA, GL_UNSIGNED_BYTE, &zero); break;
-                    case Use::Copy:        array.copyFrom(array, level, layer, 0, 1); break;
-                    case Use::Image:       array.bindImage(0, GL_READ_ONLY, level); break;
-                    case Use::Attach:      target.attach(point, array, level); break;
-                    case Use::AttachLayer: target.attachLayer(point, array, level, layer); break;
+                    case Use::Clear:           array.clear(level, GL_RGBA, GL_UNSIGNED_BYTE, nullptr); break;
+                    case Use::Copy:            array.copyFrom(array, level, layer, 0, 1); break;
+                    case Use::View:            CHECK((TextureView("view", array, GL_RGBA8, level, layer).id() != 0) == fits); break;
+                    case Use::Image:           array.bindImage(0, GL_READ_ONLY, level); break;
+                    case Use::Attach:          target.attach(point, array, level); break;
+                    case Use::AttachLayer:     target.attachLayer(point, array, level, layer); break;
+                    case Use::AttachEmpty:     target.attach(point, Texture()); break;
+                    case Use::AttachNoSamples: target.attach(point, MultisampleTexture()); break;
                 }
+                CHECK(attachedTo(target) == (attaches ? array.id() : first.id()));
             }
-            CHECK(glGetError() == GL_NO_ERROR);
-            const bool fits = level < 2 && layer < 2;
-            GLint image     = 0;
+            CHECK(attachedTo(target) == (attaches ? array.id() : 0u));
+            GLint image = 0;
             glGetIntegeri_v(GL_IMAGE_BINDING_NAME, 0, &image);
             CHECK((image != 0) == (what == Use::Image && fits));
-            GLint held = GL_NONE;
-            const GLenum kind = GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE;
-            glGetNamedFramebufferAttachmentParameteriv(target.id(), point, kind, &held);
-            const bool attaches = what == Use::Attach || what == Use::AttachLayer;
-            CHECK(held == (attaches && fits ? GL_TEXTURE : GL_NONE));
+            CHECK(glGetError() == GL_NO_ERROR);
         });
     };
     Vkm::OpenGLTest::requireChildContext();
-    for (const Use what : {Use::Clear, Use::Copy, Use::Image, Use::Attach, Use::AttachLayer}) {
+    for (const Use what : {Use::Clear, Use::Copy, Use::View, Use::Image, Use::Attach, Use::AttachLayer}) {
         REQUIRE(use(what, 1, 1) == Vkm::Test::Ended::Returned);
         CHECK(use(what, 2, 0) == REFUSED);
     }
     CHECK(use(Use::Copy, 0, 2) == REFUSED);
     CHECK(use(Use::AttachLayer, 0, 2) == REFUSED);
-    CHECK(Vkm::Test::countInLog("level 2 of a texture with 2 levels") == 4);
+    CHECK(use(Use::View, 0, 0) == REFUSED);
+    CHECK(use(Use::View, 0, 3) == REFUSED);
+    CHECK(use(Use::View, 1, 2) == REFUSED);
+    CHECK(use(Use::View, 1, 0xFFFFFFFFu) == REFUSED);
+    // GL would take an attach of no texture as a detach.
+    CHECK(use(Use::AttachEmpty, 0, 0) == REFUSED);
+    CHECK(use(Use::AttachNoSamples, 0, 0) == REFUSED);
+    CHECK(Vkm::Test::countInLog("view 'view' of") == 5);
+    // The view of level 2 is told in words that end alike.
+    CHECK(Vkm::Test::countInLog("level 2 of a texture with 2 levels") == 4 + 1);
     CHECK(Vkm::Test::countInLog("level 2 copied between textures with 2 and 2 levels") == 1);
     CHECK(Vkm::Test::countInLog("1 layers copied from layer 2 of 2") == 1);
     CHECK(Vkm::Test::countInLog("layer 2 of a level with 2 layers") == 1);
+    CHECK(Vkm::Test::countInLog("level 0 of a texture with 0 levels") == 1);
+    CHECK(Vkm::Test::countInLog("given no texture at 0x8ce0") == 1);
 }
 
 TEST("a copy between textures refuses ones that do not match, and layers that do not exist or overlap") {
@@ -816,103 +691,24 @@ TEST("a copy between textures refuses ones that do not match, and layers that do
     CHECK(Vkm::Test::countInLog("2 layers copied from layer 4294967295 of 3") == 1);
 }
 
-TEST("an image is bound at the level asked for, whatever its access") {
+TEST("an image is bound at the level asked for with every layer of it, whatever its access") {
     Vkm::OpenGLTest::requireContext();
-    const Texture texture("texture", {GL_TEXTURE_2D, GL_RGBA8, 2, 2, 1, 2});
-    for (const GLenum access : {GL_READ_ONLY, GL_WRITE_ONLY, GL_READ_WRITE}) {
-        glBindImageTexture(0, 0, 0, GL_FALSE, 0, GL_READ_ONLY, GL_RGBA8);
-        texture.bindImage(0, access, 1);
-        GLint bound = 0;
-        GLint level = -1;
-        GLint held  = 0;
-        glGetIntegeri_v(GL_IMAGE_BINDING_NAME, 0, &bound);
-        glGetIntegeri_v(GL_IMAGE_BINDING_LEVEL, 0, &level);
-        glGetIntegeri_v(GL_IMAGE_BINDING_ACCESS, 0, &held);
-        CHECK(static_cast<GLuint>(bound) == texture.id());
-        CHECK(level == 1);
-        CHECK(static_cast<GLenum>(held) == access);
+    const Texture flat("flat", {GL_TEXTURE_2D, GL_RGBA8, 2, 2, 1, 2});
+    const Texture array("array", {GL_TEXTURE_2D_ARRAY, GL_RGBA8, 2, 2, 3, 2});
+    const auto bound = [](GLenum name) {
+        GLint value = -1;
+        glGetIntegeri_v(name, 0, &value);
+        return value;
+    };
+    for (const Texture* texture : {&flat, &array}) {
+        for (const GLenum access : {GL_READ_ONLY, GL_WRITE_ONLY, GL_READ_WRITE}) {
+            glBindImageTexture(0, 0, 0, GL_FALSE, 0, GL_READ_ONLY, GL_RGBA8);
+            texture->bindImage(0, access, 1);
+            CHECK(static_cast<GLuint>(bound(GL_IMAGE_BINDING_NAME)) == texture->id());
+            CHECK(bound(GL_IMAGE_BINDING_LEVEL) == 1);
+            CHECK(bound(GL_IMAGE_BINDING_LAYERED) == (texture == &array ? GL_TRUE : GL_FALSE));
+            CHECK(static_cast<GLenum>(bound(GL_IMAGE_BINDING_ACCESS)) == access);
+        }
     }
     CHECK(glGetError() == GL_NO_ERROR);
-}
-
-TEST("an empty texture refuses to be filled from a buffer, attached or captured") {
-    using Use = std::function<void(Texture&)>;
-    const auto use = [](const Use& refused) {
-        return Vkm::Test::inChild([=] {
-            Vkm::OpenGLTest::requireContext();
-            Texture none;
-            refused(none);
-            GLint image = -1;
-            glGetIntegeri_v(GL_IMAGE_BINDING_NAME, 0, &image);
-            CHECK(image == 0);
-            CHECK(glGetError() == GL_NO_ERROR);
-        });
-    };
-    const std::array<uint8_t, 16> bytes = {};
-    Vkm::OpenGLTest::requireChildContext();
-    CHECK(use([&](Texture& none) {
-        const Buffer given("given", 16, bytes.data());
-        none.uploadRegion({0, 0, {0, 0}, {1, 1}}, GL_RGBA, GL_UNSIGNED_BYTE, given.span(), 1);
-    }) == REFUSED);
-    CHECK(use([&](Texture& none) {
-        const Buffer given("given", 16, bytes.data());
-        none.uploadCompressedRegion({0, 0, {0, 0}, {4, 4}}, given.span());
-    }) == REFUSED);
-    // The real texture must stay attached. GL would take an attach with no name as a detach.
-    CHECK(use([](Texture& none) {
-        FrameBuffer framebuffer("framebuffer");
-        const Texture held("held", {GL_TEXTURE_2D, GL_RGBA8, 4, 4});
-        framebuffer.attach(GL_COLOR_ATTACHMENT0, held);
-        framebuffer.attach(GL_COLOR_ATTACHMENT0, none);
-        CHECK(attachedType(framebuffer) == GL_TEXTURE);
-    }) == REFUSED);
-    CHECK(use([](Texture&) {
-        FrameBuffer framebuffer("framebuffer");
-        const MultisampleTexture held("held", GL_RGBA8, 4, 4, 2);
-        framebuffer.attach(GL_COLOR_ATTACHMENT0, held);
-        framebuffer.attach(GL_COLOR_ATTACHMENT0, MultisampleTexture());
-        CHECK(attachedType(framebuffer) == GL_TEXTURE);
-    }) == REFUSED);
-    CHECK(use([](Texture& none) {
-        FrameBuffer framebuffer("framebuffer");
-        const Texture held("held", {GL_TEXTURE_2D_ARRAY, GL_RGBA8, 4, 4, 2, 1});
-        framebuffer.attachLayer(GL_COLOR_ATTACHMENT0, held, 0, 1);
-        framebuffer.attachLayer(GL_COLOR_ATTACHMENT0, none, 0, 0);
-        CHECK(attachedType(framebuffer) == GL_TEXTURE);
-    }) == REFUSED);
-    CHECK(use([](Texture& none) {
-        ReadbackBuffer readback("readback", 16);
-        readback.capture(none, 0, 0, GL_RGBA, GL_UNSIGNED_BYTE);
-        CHECK(!readback.pending());
-    }) == REFUSED);
-    CHECK(Vkm::Test::countInLog("level 0 of a texture with 0 levels") == 5);
-    CHECK(Vkm::Test::countInLog("given no texture at 0x8ce0") == 1);
-}
-
-TEST("a view of no texture or of levels that do not exist is refused and empty") {
-    enum class Of { Array, None };
-    const auto view = [](Of what, uint32_t first, uint32_t count) {
-        return Vkm::Test::inChild([=] {
-            Vkm::OpenGLTest::requireContext();
-            const Texture array("array", {GL_TEXTURE_2D_ARRAY, GL_RGBA8, 2, 2, 2, 2});
-            const Texture none;
-            const TextureView made = what == Of::Array
-                ? TextureView("view", array, GL_RGBA8, first, count)
-                : TextureView("none", none, GL_RGBA8, first, count);
-            CHECK((made.id() != 0) == (what == Of::Array && count == 1));
-            CHECK(glGetError() == GL_NO_ERROR);
-        });
-    };
-    Vkm::OpenGLTest::requireChildContext();
-    REQUIRE(view(Of::Array, 1, 1) == Vkm::Test::Ended::Returned);
-    CHECK(view(Of::Array, 0, 0) == REFUSED);
-    CHECK(view(Of::Array, 0, 3) == REFUSED);
-    CHECK(view(Of::Array, 1, 2) == REFUSED);
-    CHECK(view(Of::Array, 1, 0xFFFFFFFFu) == REFUSED);
-    CHECK(view(Of::None, 0, 1) == REFUSED);
-    CHECK(Vkm::Test::countInLog("view 'view' of 0 levels from level 0") == 1);
-    CHECK(Vkm::Test::countInLog("view 'view' of 3 levels from level 0") == 1);
-    CHECK(Vkm::Test::countInLog("view 'view' of 2 levels from level 1") == 1);
-    CHECK(Vkm::Test::countInLog("view 'view' of 4294967295 levels from level 1") == 1);
-    CHECK(Vkm::Test::countInLog("view 'none' of no texture") == 1);
 }

@@ -3,18 +3,15 @@
 #include <EGL/egl.h>
 
 #include <cstdint>
+#include <cstdio>
 #include <optional>
 #include <string>
+#include <utility>
 
 #include "vkm_opengl/buffer/buffer.h"
-#include "vkm_opengl/buffer/fence.h"
-#include "vkm_opengl/buffer/readback_buffer.h"
-#include "vkm_opengl/buffer/stream_ring.h"
-#include "vkm_opengl/buffer/timer_ring.h"
 #include "vkm_opengl/core/gl.h"
 #include "vkm_opengl/core/load.h"
 #include "vkm_opengl/detail/state.h"
-#include "vkm_opengl/shader/compute_shader.h"
 #include "vkm_opengl/shader/shader.h"
 #include "vkm_opengl/target/frame_buffer.h"
 #include "vkm_opengl/texture/texture.h"
@@ -36,10 +33,6 @@ GLuint boundOf(GLenum name) {
     return static_cast<GLuint>(value);
 }
 
-void requireReused(GLuint deleted, GLuint made) {
-    if (made != deleted) Vkm::Test::skip("the driver did not hand the deleted name out again");
-}
-
 std::string pointFolder(const std::string& name) {
     const auto folder = Vkm::Test::scratch() / name;
     Vkm::Test::writeText(folder / "vertex.shader", "void main() { gl_Position = vec4(vec3(0.0), 1.0); }\n");
@@ -57,7 +50,8 @@ std::string placedFolder(const std::string& name) {
     return folder.string();
 }
 
-constexpr TextureShape SMALL = {GL_TEXTURE_2D, GL_RGBA8, 4, 4};  ///< With no mip chain.
+constexpr TextureShape SMALL      = {GL_TEXTURE_2D, GL_RGBA8, 4, 4};  ///< With no mip chain.
+constexpr const char*  NOT_REUSED = "the driver did not hand a deleted name out again";
 
 GLuint attachedTo(const FrameBuffer& framebuffer, GLenum point) {
     GLint name = 0;
@@ -72,136 +66,188 @@ GLuint attachedTo(const FrameBuffer& framebuffer, GLenum point) {
 
 } // namespace
 
-TEST("a new texture with a deleted one's name is bound to the unit that the old one held") {
-    Vkm::OpenGLTest::requireContext();
-    GLuint deleted = 0;
-    {
-        const Texture first("first", SMALL);
-        first.bindSlot(3);
-        deleted = first.id();
-    }
-    const Texture second("second", SMALL);
-    requireReused(deleted, second.id());
-    second.bindSlot(3);
-    glActiveTexture(GL_TEXTURE3);
-    CHECK(boundOf(GL_TEXTURE_BINDING_2D) == second.id());
-}
-
-TEST("a new vertex array with a deleted one's name is bound") {
-    Vkm::OpenGLTest::requireDefaultFramebuffer(4, 4);
-    const Shader point(pointFolder("point"));
-    point.bind();
-    GLuint deleted = 0;
-    {
-        const VertexArray first("first");
-        first.drawArrays(GL_POINTS, 0, 1);
-        deleted = first.id();
-    }
-    const VertexArray second("second");
-    requireReused(deleted, second.id());
-    second.drawArrays(GL_POINTS, 0, 1);
-    CHECK(boundOf(GL_VERTEX_ARRAY_BINDING) == second.id());
-}
-
-TEST("a new buffer with a deleted one's name feeds a vertex array in its place") {
+TEST("a new object is bound even when it has the name of a deleted one") {
     Vkm::OpenGLTest::requireDefaultFramebuffer(4, 1);
     glViewport(0, 0, 4, 1);
+    bool everyReused = true;
+    // Binds an object, deletes it and binds a new one, which is told apart only when the driver gave it the same name.
+    const auto check = [&](const char* what, const auto& make, const auto& bind, const auto& isBound) {
+        std::printf("  %s\n", what);
+        GLuint deleted = 0;
+        {
+            const auto first = make();
+            bind(first);
+            deleted = first.id();
+        }
+        const auto second = make();
+        if (second.id() != deleted) {
+            everyReused = false;
+            return;
+        }
+        bind(second);
+        CHECK(isBound(second.id()));
+    };
+
+    glActiveTexture(GL_TEXTURE3);
+    check(
+        "a texture",
+        [] { return Texture("texture", SMALL); },
+        [](const Texture& texture) { texture.bindSlot(3); },
+        [](GLuint name) { return boundOf(GL_TEXTURE_BINDING_2D) == name; }
+    );
+    check(
+        "a framebuffer",
+        [] { return FrameBuffer("target"); },
+        [](const FrameBuffer& target) { target.bind(); },
+        [](GLuint name) { return boundOf(GL_DRAW_FRAMEBUFFER_BINDING) == name; }
+    );
+
     const Shader placed(placedFolder("placed"));
     placed.bind();
+    check(
+        "a vertex array",
+        [] { return VertexArray("array"); },
+        [](const VertexArray& array) { array.drawArrays(GL_POINTS, 0, 1); },
+        [](GLuint name) { return boundOf(GL_VERTEX_ARRAY_BINDING) == name; }
+    );
+
+    const uint32_t index = 0;
+    const Buffer indices("indices", sizeof(index), &index);
     VertexArray array("array");
+    array.setIndexBuffer(indices);
+    // It has no instances, so each draw of it draws nothing.
+    const DrawElementsIndirectCommand none;
+    check(
+        "a buffer of commands",
+        [&none] { return Buffer("commands", sizeof(none), &none); },
+        [&array](const Buffer& commands) { array.multiDrawElementsIndirect(GL_POINTS, commands.span()); },
+        [](GLuint name) { return boundOf(GL_DRAW_INDIRECT_BUFFER_BINDING) == name; }
+    );
+
+    // GL reports a deleted buffer's name as bound while the array still reads it, so only a draw tells the two apart. The first point is at the left end, and the second at the right.
     array.setAttribute(0, 0, 1, GL_FLOAT, 0);
-
-    // GL reports a deleted buffer's name as bound while the array still reads it, so only a draw tells the two apart.
-    const float left  = -0.75f;
-    const float right = 0.75f;
-    GLuint deleted    = 0;
-    {
-        const Buffer first("first", sizeof(left), &left);
-        array.setVertexBuffer(0, first.span(), sizeof(float));
-        deleted = first.id();
-    }
-    const Buffer second("second", sizeof(right), &right);
-    requireReused(deleted, second.id());
-    array.setVertexBuffer(0, second.span(), sizeof(float));
-    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
-    glClear(GL_COLOR_BUFFER_BIT);
-    array.drawArrays(GL_POINTS, 0, 1);
-    uint8_t rgba[16] = {};
-    glReadPixels(0, 0, 4, 1, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
-    CHECK(rgba[0] == 0);
-    CHECK(rgba[12] == 255);
+    float x = 0.75f;
+    check(
+        "a vertex buffer",
+        [&x] {
+            x = -x;
+            return Buffer("vertices", sizeof(x), &x);
+        },
+        [&array](const Buffer& vertices) { array.setVertexBuffer(0, vertices.span(), sizeof(float)); },
+        [&array](GLuint) {
+            glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+            glClear(GL_COLOR_BUFFER_BIT);
+            array.drawArrays(GL_POINTS, 0, 1);
+            uint8_t rgba[16] = {};
+            glReadPixels(0, 0, 4, 1, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+            return rgba[0] == 0 && rgba[12] == 255;
+        }
+    );
+    if (!everyReused) Vkm::Test::skip(NOT_REUSED);
 }
 
-TEST("a new buffer of commands with a deleted one's name is bound") {
+TEST("a bind reaches OpenGL only when it changes something") {
     Vkm::OpenGLTest::requireDefaultFramebuffer(4, 4);
+    const auto check = [](
+        const char* what,
+        GLenum binding,
+        const auto& one,
+        const auto& other,
+        const auto& bind,
+        const auto& bindName
+    ) {
+        std::printf("  %s\n", what);
+        bind(one);
+        CHECK(boundOf(binding) == one.id());
+        bind(other);
+        CHECK(boundOf(binding) == other.id());
+
+        // Bound without the library's knowledge, so its own repeated bind makes no GL call.
+        bind(one);
+        bindName(other.id());
+        bind(one);
+        CHECK(boundOf(binding) == other.id());
+        // From here on, the library again remembers what is bound.
+        bind(other);
+    };
+
     const Shader point(pointFolder("point"));
-    point.bind();
-    const uint32_t index = 0;
-    const Buffer indices("indices", sizeof(index), &index);
-    VertexArray array("array");
-    array.setIndexBuffer(indices);
+    const Shader otherPoint(pointFolder("other"));
+    const auto use = [](const Shader& program) { program.bind(); };
+    check("a program", GL_CURRENT_PROGRAM, point, otherPoint, use, glUseProgram);
 
-    // It has no instances, so each draw of it draws nothing.
-    const DrawElementsIndirectCommand none;
-    GLuint deleted = 0;
-    {
-        const Buffer first("first", sizeof(none), &none);
-        array.multiDrawElementsIndirect(GL_POINTS, first.span());
-        deleted = first.id();
-    }
-    const Buffer second("second", sizeof(none), &none);
-    requireReused(deleted, second.id());
-    array.multiDrawElementsIndirect(GL_POINTS, second.span());
-    CHECK(boundOf(GL_DRAW_INDIRECT_BUFFER_BINDING) == second.id());
-}
-
-TEST("a buffer of commands that is bound already is not bound again") {
-    Vkm::OpenGLTest::requireDefaultFramebuffer(4, 4);
-    const Shader point(pointFolder("point"));
-    point.bind();
-    const uint32_t index = 0;
-    const Buffer indices("indices", sizeof(index), &index);
-    VertexArray array("array");
-    array.setIndexBuffer(indices);
-
-    // It has no instances, so each draw of it draws nothing.
-    const DrawElementsIndirectCommand none;
-    const Buffer drawn("drawn", sizeof(none), &none);
-    const Buffer other("other", sizeof(none), &none);
-    array.multiDrawElementsIndirect(GL_POINTS, drawn.span());
-    CHECK(boundOf(GL_DRAW_INDIRECT_BUFFER_BINDING) == drawn.id());
-
-    // Bound without the library's knowledge, so its own repeated bind makes no GL call.
-    glBindBuffer(GL_DRAW_INDIRECT_BUFFER, other.id());
-    array.multiDrawElementsIndirect(GL_POINTS, drawn.span());
-    CHECK(boundOf(GL_DRAW_INDIRECT_BUFFER_BINDING) == other.id());
-}
-
-TEST("a texture, a vertex array or a vertex buffer that is bound already is not bound again") {
-    Vkm::OpenGLTest::requireDefaultFramebuffer(4, 4);
-    const Shader point(pointFolder("point"));
-    point.bind();
     const Texture texture("texture", SMALL);
-    const Buffer vertices("vertices", 64);
-    const VertexArray other("other");
-    VertexArray array("array");
-    texture.bindSlot(3);
-    array.setVertexBuffer(0, vertices.span(), 16);
-    array.drawArrays(GL_POINTS, 0, 0);
-
-    // Bound without the library's knowledge, so its own repeated binds make no GL call.
-    glBindTextureUnit(3, 0);
-    glVertexArrayVertexBuffer(array.id(), 0, 0, 0, 16);
-    glBindVertexArray(other.id());
-    texture.bindSlot(3);
-    array.setVertexBuffer(0, vertices.span(), 16);
-    array.drawArrays(GL_POINTS, 0, 0);
+    const Texture otherTexture("other", SMALL);
+    const auto bindTexture = [](const Texture& bound) { bound.bindSlot(3); };
+    const auto nameTexture = [](GLuint name) { glBindTextureUnit(3, name); };
     glActiveTexture(GL_TEXTURE3);
-    CHECK(boundOf(GL_TEXTURE_BINDING_2D) == 0u);
-    CHECK(boundOf(GL_VERTEX_ARRAY_BINDING) == other.id());
-    GLint fed = 0;
-    glGetVertexArrayIndexediv(array.id(), 0, GL_VERTEX_BINDING_BUFFER, &fed);
-    CHECK(fed == 0);
+    check("a texture", GL_TEXTURE_BINDING_2D, texture, otherTexture, bindTexture, nameTexture);
+
+    VertexArray array("array");
+    const VertexArray otherArray("other");
+    const auto draw = [](const VertexArray& drawn) { drawn.drawArrays(GL_POINTS, 0, 0); };
+    check("a vertex array", GL_VERTEX_ARRAY_BINDING, array, otherArray, draw, glBindVertexArray);
+
+    const uint32_t index = 0;
+    const Buffer indices("indices", sizeof(index), &index);
+    array.setIndexBuffer(indices);
+    // It has no instances, so each draw of it draws nothing.
+    const DrawElementsIndirectCommand none;
+    const Buffer commands("commands", sizeof(none), &none);
+    const Buffer otherCommands("other", sizeof(none), &none);
+    const auto drawAll      = [&array](const Buffer& list) { array.multiDrawElementsIndirect(GL_POINTS, list.span()); };
+    const auto nameCommands = [](GLuint name) { glBindBuffer(GL_DRAW_INDIRECT_BUFFER, name); };
+    check("commands", GL_DRAW_INDIRECT_BUFFER_BINDING, commands, otherCommands, drawAll, nameCommands);
+
+    FrameBuffer target("target");
+    const FrameBuffer window;
+    const auto bindTarget = [](const FrameBuffer& bound) { bound.bind(); };
+    const auto nameTarget = [](GLuint name) { glBindFramebuffer(GL_FRAMEBUFFER, name); };
+    check("a framebuffer to draw into", GL_DRAW_FRAMEBUFFER_BINDING, target, window, bindTarget, nameTarget);
+    check("a framebuffer to read from", GL_READ_FRAMEBUFFER_BINDING, target, window, bindTarget, nameTarget);
+
+    // Each of these feeds changes the buffer, the offset or the stride alone.
+    const Buffer vertices("vertices", 64);
+    const Buffer otherVertices("other", 64);
+    const auto feed = [&array](GLenum part) {
+        GLint value = 0;
+        glGetVertexArrayIndexediv(array.id(), 0, part, &value);
+        return static_cast<GLuint>(value);
+    };
+    array.setVertexBuffer(0, vertices.span(), 16);
+    array.setVertexBuffer(0, otherVertices.span(), 16);
+    CHECK(feed(GL_VERTEX_BINDING_BUFFER) == otherVertices.id());
+    array.setVertexBuffer(0, otherVertices.span(16, 48), 16);
+    GLint64 offset = 0;
+    glGetVertexArrayIndexed64iv(array.id(), 0, GL_VERTEX_BINDING_OFFSET, &offset);
+    CHECK(offset == 16);
+    array.setVertexBuffer(0, otherVertices.span(16, 48), 32);
+    CHECK(feed(GL_VERTEX_BINDING_STRIDE) == 32u);
+    glVertexArrayVertexBuffer(array.id(), 0, 0, 0, 16);
+    array.setVertexBuffer(0, otherVertices.span(16, 48), 32);
+    CHECK(feed(GL_VERTEX_BINDING_BUFFER) == 0u);
+
+    target.bind();
+    const GLenum two[2]     = {GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1};
+    const GLenum swapped[2] = {GL_COLOR_ATTACHMENT1, GL_COLOR_ATTACHMENT0};
+    target.setDrawBuffers(two, 2);
+    CHECK(boundOf(GL_DRAW_BUFFER0) == GL_COLOR_ATTACHMENT0);
+    CHECK(boundOf(GL_DRAW_BUFFER1) == GL_COLOR_ATTACHMENT1);
+    target.setDrawBuffers(swapped, 2);
+    CHECK(boundOf(GL_DRAW_BUFFER0) == GL_COLOR_ATTACHMENT1);
+    CHECK(boundOf(GL_DRAW_BUFFER1) == GL_COLOR_ATTACHMENT0);
+    target.setDrawBuffer(GL_COLOR_ATTACHMENT1);
+    CHECK(boundOf(GL_DRAW_BUFFER0) == GL_COLOR_ATTACHMENT1);
+    CHECK(boundOf(GL_DRAW_BUFFER1) == GL_NONE);
+    target.setReadBuffer(GL_NONE);
+    CHECK(boundOf(GL_READ_BUFFER) == GL_NONE);
+    glNamedFramebufferDrawBuffer(target.id(), GL_NONE);
+    glNamedFramebufferReadBuffer(target.id(), GL_COLOR_ATTACHMENT0);
+    target.setDrawBuffer(GL_COLOR_ATTACHMENT1);
+    target.setReadBuffer(GL_NONE);
+    CHECK(boundOf(GL_DRAW_BUFFER0) == GL_NONE);
+    CHECK(boundOf(GL_READ_BUFFER) == GL_COLOR_ATTACHMENT0);
+    window.bind();
 }
 
 TEST("a repeated bind of a texture is skipped only on the units that the library remembers") {
@@ -244,107 +290,7 @@ TEST("a repeated vertex buffer is skipped only on the bindings that a vertex arr
     }
 }
 
-TEST("a vertex buffer is set again when only its buffer, its offset or its stride changed") {
-    Vkm::OpenGLTest::requireContext();
-    const Buffer vertices("vertices", 64);
-    const Buffer others("others", 64);
-    VertexArray  array("array");
-    array.setVertexBuffer(0, vertices.span(), 16);
-    array.setVertexBuffer(0, others.span(), 16);
-    GLint fed = 0;
-    glGetVertexArrayIndexediv(array.id(), 0, GL_VERTEX_BINDING_BUFFER, &fed);
-    CHECK(static_cast<GLuint>(fed) == others.id());
-    array.setVertexBuffer(0, vertices.span(), 16);
-    array.setVertexBuffer(0, vertices.span(16, 48), 16);
-    GLint64 offset = 0;
-    glGetVertexArrayIndexed64iv(array.id(), 0, GL_VERTEX_BINDING_OFFSET, &offset);
-    CHECK(offset == 16);
-    array.setVertexBuffer(0, vertices.span(16, 48), 32);
-    GLint stride = 0;
-    glGetVertexArrayIndexediv(array.id(), 0, GL_VERTEX_BINDING_STRIDE, &stride);
-    CHECK(stride == 32);
-}
-
-TEST("a framebuffer is bound for drawing and reading, but not again while it stays bound") {
-    Vkm::OpenGLTest::requireContext();
-    const FrameBuffer target("target");
-    const FrameBuffer window;
-    target.bind();
-    CHECK(boundOf(GL_DRAW_FRAMEBUFFER_BINDING) == target.id());
-    CHECK(boundOf(GL_READ_FRAMEBUFFER_BINDING) == target.id());
-    window.bind();
-    CHECK(boundOf(GL_DRAW_FRAMEBUFFER_BINDING) == 0u);
-    target.bind();
-
-    // Bound without the library's knowledge, so its own repeated bind makes no GL call.
-    glBindFramebuffer(GL_FRAMEBUFFER, 0);
-    target.bind();
-    CHECK(boundOf(GL_DRAW_FRAMEBUFFER_BINDING) == 0u);
-}
-
-TEST("a new framebuffer with a deleted one's name is bound") {
-    Vkm::OpenGLTest::requireContext();
-    GLuint deleted = 0;
-    {
-        const FrameBuffer first("first");
-        first.bind();
-        deleted = first.id();
-    }
-    const FrameBuffer second("second");
-    requireReused(deleted, second.id());
-    second.bind();
-    CHECK(boundOf(GL_DRAW_FRAMEBUFFER_BINDING) == second.id());
-}
-
-TEST("a program is bound when another one is in use, but not again while it stays in use") {
-    Vkm::OpenGLTest::requireContext();
-    const Shader first(pointFolder("first"));
-    const Shader second(pointFolder("second"));
-    first.bind();
-    CHECK(boundOf(GL_CURRENT_PROGRAM) == first.id());
-    second.bind();
-    CHECK(boundOf(GL_CURRENT_PROGRAM) == second.id());
-    first.bind();
-    CHECK(boundOf(GL_CURRENT_PROGRAM) == first.id());
-
-    // Changed without the library's knowledge, so its own repeated bind makes no GL call.
-    glUseProgram(0);
-    first.bind();
-    CHECK(boundOf(GL_CURRENT_PROGRAM) == 0u);
-}
-
-TEST("a framebuffer's draw and read buffers are set only when they change") {
-    Vkm::OpenGLTest::requireContext();
-    FrameBuffer target("target");
-    target.bind();
-    const GLenum two[2] = {GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1};
-    target.setDrawBuffers(two, 2);
-    CHECK(boundOf(GL_DRAW_BUFFER0) == GL_COLOR_ATTACHMENT0);
-    CHECK(boundOf(GL_DRAW_BUFFER1) == GL_COLOR_ATTACHMENT1);
-    target.setDrawBuffer(GL_COLOR_ATTACHMENT0);
-    CHECK(boundOf(GL_DRAW_BUFFER1) == GL_NONE);
-    const GLenum swapped[2] = {GL_COLOR_ATTACHMENT1, GL_COLOR_ATTACHMENT0};
-    target.setDrawBuffers(two, 2);
-    target.setDrawBuffers(swapped, 2);
-    CHECK(boundOf(GL_DRAW_BUFFER0) == GL_COLOR_ATTACHMENT1);
-    CHECK(boundOf(GL_DRAW_BUFFER1) == GL_COLOR_ATTACHMENT0);
-    target.setDrawBuffer(GL_COLOR_ATTACHMENT1);
-    CHECK(boundOf(GL_DRAW_BUFFER0) == GL_COLOR_ATTACHMENT1);
-    CHECK(boundOf(GL_DRAW_BUFFER1) == GL_NONE);
-    target.setReadBuffer(GL_NONE);
-    CHECK(boundOf(GL_READ_BUFFER) == GL_NONE);
-
-    // Set without the library's knowledge, so its own repeated sets make no GL call.
-    glNamedFramebufferDrawBuffer(target.id(), GL_NONE);
-    glNamedFramebufferReadBuffer(target.id(), GL_COLOR_ATTACHMENT0);
-    target.setDrawBuffer(GL_COLOR_ATTACHMENT1);
-    target.setReadBuffer(GL_NONE);
-    CHECK(boundOf(GL_DRAW_BUFFER0) == GL_NONE);
-    CHECK(boundOf(GL_READ_BUFFER) == GL_COLOR_ATTACHMENT0);
-    FrameBuffer().bind();
-}
-
-TEST("deleting a texture detaches it from every framebuffer that holds it") {
+TEST("deleting a texture detaches it, and it alone, from every framebuffer that holds it") {
     Vkm::OpenGLTest::requireContext();
     FrameBuffer bound("bound");
     FrameBuffer held("held");
@@ -359,6 +305,10 @@ TEST("deleting a texture detaches it from every framebuffer that holds it") {
     held.attach(GL_COLOR_ATTACHMENT0, *color);
     held.attachLayer(GL_COLOR_ATTACHMENT1, *layers, 0, 1);
     held.attach(GL_DEPTH_ATTACHMENT, kept);
+    // Another texture takes the place of the first one here.
+    const Texture after("after", SMALL);
+    held.attach(GL_COLOR_ATTACHMENT2, *color);
+    held.attach(GL_COLOR_ATTACHMENT2, after);
     bound.bind();
 
     color.reset();
@@ -366,19 +316,9 @@ TEST("deleting a texture detaches it from every framebuffer that holds it") {
     CHECK(attachedTo(bound, GL_COLOR_ATTACHMENT0) == 0u);
     CHECK(attachedTo(held, GL_COLOR_ATTACHMENT0) == 0u);
     CHECK(attachedTo(held, GL_COLOR_ATTACHMENT1) == 0u);
+    CHECK(attachedTo(held, GL_COLOR_ATTACHMENT2) == after.id());
     CHECK(attachedTo(held, GL_DEPTH_ATTACHMENT) == kept.id());
     FrameBuffer().bind();
-}
-
-TEST("deleting a texture that another one replaced in a framebuffer detaches nothing") {
-    Vkm::OpenGLTest::requireContext();
-    FrameBuffer framebuffer("framebuffer");
-    std::optional<Texture> first(std::in_place, "first", SMALL);
-    const Texture second("second", SMALL);
-    framebuffer.attach(GL_COLOR_ATTACHMENT0, *first);
-    framebuffer.attach(GL_COLOR_ATTACHMENT0, second);
-    first.reset();
-    CHECK(attachedTo(framebuffer, GL_COLOR_ATTACHMENT0) == second.id());
 }
 
 TEST("a depth-stencil texture takes two points of a framebuffer, and each can be replaced alone") {
@@ -444,7 +384,7 @@ TEST("a deleted framebuffer is forgotten, even when a new one gets its name") {
         deleted = first.id();
     }
     FrameBuffer second("second");
-    requireReused(deleted, second.id());
+    if (second.id() != deleted) Vkm::Test::skip(NOT_REUSED);
     // An attach through the library would replace what it remembers of the first framebuffer.
     glNamedFramebufferTexture(second.id(), GL_COLOR_ATTACHMENT0, kept.id(), 0);
     earlier.reset();

@@ -1,9 +1,9 @@
 // How programs are built, checked, given uniforms and rebuilt, on a real context.
 
-#include <EGL/egl.h>
-
 #include <chrono>
 #include <cstdint>
+#include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <functional>
 #include <numeric>
@@ -16,20 +16,18 @@
 #include <glm/glm.hpp>
 #include <glm/gtc/type_ptr.hpp>
 
+#include "vkm_opengl/buffer/buffer.h"
 #include "vkm_opengl/core/gl.h"
-#include "vkm_opengl/detail/shader_preprocess.h"
 #include "vkm_opengl/shader/compute_shader.h"
 #include "vkm_opengl/shader/shader.h"
 #include "vkm_opengl/shader/shader_builds.h"
 #include "vkm_opengl/shader/shader_sources.h"
 
 #include "gpu/context.h"
-#include "refused.h"
 #include "vkm_test/check.h"
 #include "vkm_test/scratch.h"
 
 using namespace Vkm::OpenGL;
-using Vkm::OpenGLTest::REFUSED;
 using Vkm::Test::scratch;
 using Vkm::Test::writeText;
 
@@ -130,31 +128,67 @@ std::vector<int32_t> intsOf(const ShaderBase& shader, const char* name, int coun
 
 } // namespace
 
-TEST("a stage that does not compile throws with the driver's message") {
+TEST("a program that does not compile or does not link throws with the driver's message and its files") {
     Vkm::OpenGLTest::requireContext();
-    const fs::path folder = scratch() / "shaders" / "broken";
-    writeCompute(folder, BROKEN);
-    const std::string why  = thrownBy([&folder] { ComputeShader shader(folder.string()); });
-    const std::string said = "Shader 'broken' failed to compile its compute stage: ";
-    CHECK(why.rfind(said, 0) == 0u);
-    CHECK(why.size() > said.size());
+    struct Row {
+        const char* name;
+        const char* source;
+        const char* said;
+    };
+    const Row rows[] = {
+        {"broken", BROKEN, "Shader 'broken' failed to compile its compute stage: "},
+        {"unlinked", UNLINKED, "Shader 'unlinked' failed to link: "},
+    };
+    for (const Row& row : rows) {
+        const fs::path folder = scratch() / "shaders" / row.name;
+        writeCompute(folder, row.source);
+        const std::string why   = thrownBy([&folder] { ComputeShader shader(folder.string()); });
+        const std::string stage = fs::canonical(folder / "compute.shader").string();
+        const std::string files = "Its files by number: 0 the version, the prelude and the defines, 1 '";
+        std::printf("  %s: %s\n", row.name, why.c_str());
+        CHECK(why.rfind(row.said, 0) == 0u);
+        CHECK(why.find(files + stage + "'") > std::strlen(row.said));
+        CHECK(why.find(files + stage + "'") != std::string::npos);
+    }
     CHECK(Vkm::Test::logText().empty());
 }
 
-TEST("an error in an include is reported at the include's own line") {
+TEST("an error is reported once, at its own file and line") {
     Vkm::OpenGLTest::requireContext();
-    const fs::path folder = scratch() / "shaders" / "included";
-    writeText(folder / "broken.glsl", "float fine() { return 1.0; }\nfloat broken() { return missing; }\n");
-    writeCompute(folder, "#include \"broken.glsl\"\nlayout(local_size_x = 1) in;\nvoid main() {}\n");
-    const std::string why = thrownBy([&folder] { ComputeShader shader(folder.string()); });
-    const auto has = [&why](const std::string& text) { return why.find(text) != std::string::npos; };
-    // NVIDIA writes the place as 2(2), and Mesa as 2:2(column).
-    const bool lineNamed = has("2(2)") || has("2:2(");
-    CHECK(lineNamed);
-    const std::string stage   = fs::canonical(folder / "compute.shader").string();
-    const std::string include = fs::canonical(folder / "broken.glsl").string();
-    const std::string files   = "1 '" + stage + "', 2 '" + include + "'";
-    CHECK(has("Its files by number: 0 the version, the prelude and the defines, " + files));
+    const std::string includes = "#include \"inc.glsl\"\n";
+    // Mesa skips the include in here, and NVIDIA compiles it. Each keeps the copy that it compiles first.
+    const std::string undef  = "#ifdef UNDEF\n";
+    const std::string group  = undef + "x #ifdef Y\n#endif\n" + includes + undef + "x #endif\n#endif\n";
+    const std::string uses   = "const int b = INC;\nfloat e = missing;\n";
+    const std::string define = "#define TWICE(x) \\\r\n    ((x) * 2.0)\r\n";
+    struct Row {
+        const char* what;
+        std::string included;
+        std::string stage;
+        std::string file;  ///< The number of the file that holds the error.
+        std::string line;
+    };
+    const Row rows[] = {
+        {"in an include", "float fine() { return 1.0; }\nfloat e = missing;\n", includes, "2", "2"},
+        {"after CR LF line ends and a continued line", "", includes + define + "float e = missing;\r\n", "1", "4"},
+        {"after a file included twice", "const int INC = 1;\n", includes + includes + uses, "1", "4"},
+        {"after one included twice, first in a group that drivers read differently", "const int INC = 1;\n", group + includes + uses, "1", "10"},
+    };
+    for (const Row& row : rows) {
+        const fs::path folder = scratch() / "shaders" / "error";
+        writeText(folder / "inc.glsl", row.included);
+        writeCompute(folder, row.stage + WORKS);
+        const std::string why = thrownBy([&folder] { ComputeShader shader(folder.string()); });
+        const auto has = [&why](const std::string& text) { return why.find(text) != std::string::npos; };
+        std::printf("  %s: %s\n", row.what, why.c_str());
+        // NVIDIA writes the place as 2(2), and Mesa as 2:2(column).
+        const bool placed = has(row.file + "(" + row.line + ")") || has(row.file + ":" + row.line + "(");
+        CHECK(placed);
+        CHECK(countOf(why, ": error") + countOf(why, "preprocessor error") == 1u);
+        const std::string stage   = fs::canonical(folder / "compute.shader").string();
+        const std::string include = fs::canonical(folder / "inc.glsl").string();
+        CHECK(has("1 '" + stage + "', 2 '" + include + "'"));
+    }
 }
 
 TEST("an include that changed is compiled again, even if the driver cached the old build") {
@@ -171,32 +205,6 @@ TEST("an include that changed is compiled again, even if the driver cached the o
         writeText(folder / "inc.glsl", "float a;\n#error added\n");
         const std::string why = thrownBy([&folder] { ComputeShader shader(folder.string()); });
         CHECK(why.find("added") != std::string::npos);
-    }
-}
-
-TEST("an error's line is right in a file with CR LF line ends and continued lines") {
-    Vkm::OpenGLTest::requireContext();
-    const fs::path    folder = scratch() / "shaders" / "crlf";
-    const std::string twice  = "#define TWICE(x) \\\r\n    ((x) * 2.0)\r\n";
-    writeCompute(folder, twice + "layout(local_size_x = 1) in;\r\nvoid main() { float x = missing; }\r\n");
-    const std::string why = thrownBy([&folder] { ComputeShader shader(folder.string()); });
-    // NVIDIA writes the place as 1(4), and Mesa as 1:4(column).
-    const bool lineNamed = why.find("1(4)") != std::string::npos || why.find("1:4(") != std::string::npos;
-    CHECK(lineNamed);
-}
-
-TEST("a file that is included twice is compiled once, even after an #if group that drivers read differently") {
-    Vkm::OpenGLTest::requireContext();
-    const std::string body = "layout(local_size_x = 1) in;\nvoid main() {}\n";
-    const std::string inc  = "#include \"inc.glsl\"\n";
-    // Mesa skips the first include here, and NVIDIA compiles it. Each keeps the copy that it compiles first.
-    const std::string undef   = "#ifdef UNDEF\n";
-    const std::string midline = undef + "x #ifdef Y\n#endif\n" + inc + undef + "x #endif\n#endif\n";
-    for (const std::string& before : {midline, inc}) {
-        const fs::path twice = scratch() / "shaders" / "twice";
-        writeText(twice / "inc.glsl", "const int INC = 1;\n");
-        writeCompute(twice, before + inc + "const int b = INC;\n" + body);
-        CHECK(thrownBy([&twice] { ComputeShader shader(twice.string()); }).empty());
     }
 }
 
@@ -281,20 +289,6 @@ TEST("in stages made at random, an error is always reported at its own file and 
     }
 }
 
-TEST("a program that does not link throws with the driver's message and its files") {
-    Vkm::OpenGLTest::requireContext();
-    const fs::path folder = scratch() / "shaders" / "unlinked";
-    writeCompute(folder, UNLINKED);
-    const std::string why  = thrownBy([&folder] { ComputeShader shader(folder.string()); });
-    const std::string said = "Shader 'unlinked' failed to link: ";
-    CHECK(why.rfind(said, 0) == 0u);
-    CHECK(why.size() > said.size());
-    const std::string stage = fs::canonical(folder / "compute.shader").string();
-    const std::string files = "Its files by number: 0 the version, the prelude and the defines, 1 '";
-    CHECK(why.find(files + stage + "'") != std::string::npos);
-    CHECK(Vkm::Test::logText().empty());
-}
-
 TEST("after compiling in parallel, each call starts or checks one program") {
     Vkm::OpenGLTest::requireContext();
     if (!compileInParallel()) Vkm::Test::skip("the driver compiles nothing in parallel");
@@ -337,7 +331,7 @@ TEST("the first use of a program waits until the driver compiles none") {
     CHECK(countShaders().unchecked == 1u);
 }
 
-TEST("every uniform setter sets its uniform") {
+TEST("every uniform setter sets its uniform, once for each value") {
     Vkm::OpenGLTest::requireContext();
     ComputeShader shader = programOf("uniforms", UNIFORMS);
     shader.setUniform4fv("v4", glm::vec4(5.0f, 6.0f, 7.0f, 8.0f));
@@ -362,24 +356,24 @@ TEST("every uniform setter sets its uniform") {
     CHECK(intsOf(shader, "i2", 2) == std::vector<int32_t>{8, 9});
     shader.setUniform3iv("i3", glm::ivec3(10, 11, 12));
     CHECK(intsOf(shader, "i3", 3) == std::vector<int32_t>{10, 11, 12});
-}
 
-TEST("a uniform is sent again only when its value changed") {
-    Vkm::OpenGLTest::requireContext();
-    ComputeShader shader = programOf("uniforms", UNIFORMS);
-    shader.setUniform1f("f", 1.0f);
-    shader.setUniform1f("f", 2.0f);
-    CHECK(floatsOf(shader, "f", 1) == std::vector<float>{2.0f});
-    glm::mat4 matrix(1.0f);
-    shader.setUniformMatrix4fv("m4", matrix);
-    matrix[3][3] = 2.0f;
-    shader.setUniformMatrix4fv("m4", matrix);
-    CHECK(floatsOf(shader, "m4", 16)[15] == 2.0f);
-
+    // A value that changed in its last number alone is sent.
+    counting.back() = 0.0f;
+    shader.setUniformMatrix4fv("m4", glm::make_mat4(counting.data()));
+    CHECK(floatsOf(shader, "m4", 16) == counting);
     // Set without the library's knowledge, so its own repeated set makes no GL call.
     glProgramUniform1f(shader.id(), glGetUniformLocation(shader.id(), "f"), 9.0f);
-    shader.setUniform1f("f", 2.0f);
+    shader.setUniform1f("f", 5.0f);
     CHECK(floatsOf(shader, "f", 1) == std::vector<float>{9.0f});
+    shader.setUniform1f("f", 2.0f);
+    CHECK(floatsOf(shader, "f", 1) == std::vector<float>{2.0f});
+
+    CHECK(shader.hasUniform("f"));
+    CHECK(!shader.hasUniform("absent"));
+    CHECK(Vkm::Test::logText().empty());
+    shader.setUniform1f("missing", 1.0f);
+    shader.setUniform1f("missing", 2.0f);
+    CHECK(Vkm::Test::countInLog("uniform 'missing' does not exist") == 1);
 }
 
 TEST("a program uses the geometry stage that its folder holds") {
@@ -395,41 +389,17 @@ TEST("a program uses the geometry stage that its folder holds") {
     CHECK(vertices == 3);
 }
 
-TEST("a uniform is sent again after a reload, even with the same value") {
-    Vkm::OpenGLTest::requireContext();
-    const fs::path shaders = scratch() / "shaders";
-    setShaderSources({shaders, {}, {}});
-    ComputeShader shader = programOf("uniforms", UNIFORMS);
-    CHECK(reloadChangedShaders(lookAtShaderFiles()) == 0u);
-    shader.setUniform1f("f", 5.0f);
-
-    writeCompute(shaders / "uniforms", UNIFORMS);
-    REQUIRE(reloadChangedShaders(lookAtShaderFiles()) == 1u);
-    CHECK(floatsOf(shader, "f", 1) == std::vector<float>{0.0f});
-    shader.setUniform1f("f", 5.0f);
-    CHECK(floatsOf(shader, "f", 1) == std::vector<float>{5.0f});
-}
-
-TEST("hasUniform() logs nothing, and setting a uniform that does not exist warns once") {
-    Vkm::OpenGLTest::requireContext();
-    ComputeShader shader = programOf("uniforms", UNIFORMS);
-    CHECK(shader.hasUniform("f"));
-    CHECK(!shader.hasUniform("absent"));
-    CHECK(Vkm::Test::logText().empty());
-
-    shader.setUniform1f("missing", 1.0f);
-    shader.setUniform1f("missing", 2.0f);
-    CHECK(Vkm::Test::countInLog("uniform 'missing' does not exist") == 1);
-}
-
 TEST("a reload that does not compile keeps the last good program until one does") {
     Vkm::OpenGLTest::requireContext();
     const fs::path shaders = scratch() / "shaders";
-    writeCompute(shaders / "reloaded", WORKS);
+    writeCompute(shaders / "reloaded", UNIFORMS);
     setShaderSources({shaders, {}, {}});
-    const ComputeShader shader("reloaded");
+    ComputeShader shader("reloaded");
+    const Buffer sink("sink", 16);
+    bindRange(GL_SHADER_STORAGE_BUFFER, 0, sink.span());
     const uint32_t first = shader.id();
     CHECK(reloadChangedShaders(lookAtShaderFiles()) == 0u);
+    shader.setUniform1f("f", 5.0f);
 
     writeCompute(shaders / "reloaded", BROKEN);
     CHECK(reloadChangedShaders(lookAtShaderFiles()) == 0u);
@@ -437,11 +407,16 @@ TEST("a reload that does not compile keeps the last good program until one does"
     CHECK(Vkm::Test::countInLog("keeping the previous program") == 1);
     shader.dispatch(1);
 
-    writeCompute(shaders / "reloaded", WORKS);
+    writeCompute(shaders / "reloaded", UNIFORMS);
     CHECK(reloadChangedShaders(lookAtShaderFiles()) == 1u);
     CHECK(shader.id() != first);
     shader.dispatch(1);
     CHECK(glIsProgram(first) == GL_FALSE);
+
+    // The new program has no uniform set yet, so the same value is sent again.
+    CHECK(floatsOf(shader, "f", 1) == std::vector<float>{0.0f});
+    shader.setUniform1f("f", 5.0f);
+    CHECK(floatsOf(shader, "f", 1) == std::vector<float>{5.0f});
 }
 
 TEST("a reload rebuilds only the programs that read the changed file") {

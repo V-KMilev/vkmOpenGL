@@ -1,14 +1,17 @@
 // Shaders with no GL context: what the preprocessor writes and refuses, and a reload's look at the files.
 
 #include <chrono>
+#include <cstdio>
 #include <exception>
 #include <filesystem>
+#include <functional>
 #include <future>
 #include <sstream>
 #include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 
-#include "vkm_log/assert.h"
 #include "vkm_log/log_file.h"
 
 #include "vkm_opengl/core/version.h"
@@ -18,11 +21,8 @@
 #include "vkm_opengl/shader/shader_builds.h"
 #include "vkm_opengl/shader/shader_sources.h"
 
-#include "refused.h"
 #include "vkm_test/check.h"
 #include "vkm_test/scratch.h"
-
-using Vkm::OpenGLTest::REFUSED;
 
 namespace {
 
@@ -82,50 +82,55 @@ const std::string     HELPED = directive("helper.glsl");
 
 } // namespace
 
-TEST("a stage is its #version, then the prelude, and then the source as written") {
+TEST("a stage is its #version, the prelude, the program's defines and then the source as written") {
     writeText(scratch() / "plain.glsl", "void main() {}\n");
-    CHECK(sourceOf("plain.glsl") == versionLine() + "#line 1 1\nvoid main() {}\n");
+    const fs::path path = scratch() / "plain.glsl";
+    const std::string source = "#line 1 1\nvoid main() {}\n";
+    CHECK(stageOf(path) == versionLine() + source);
 
-    setPrelude("const int ANSWER = 42;\n");
-    CHECK(sourceOf("plain.glsl") == versionLine() + "const int ANSWER = 42;\n#line 1 1\nvoid main() {}\n");
+    setPrelude("const int N = 1;\n");
+    const std::string opened  = versionLine() + "const int N = 1;\n";
+    const std::string defines = "#define SHADOWS\n#define _SKINNED_2\n";
+    CHECK(stageOf(path) == opened + source);
+    CHECK(stageOf(path, {"SHADOWS", "_SKINNED_2"}) == opened + defines + source);
+    // Close to the names that guard the includes, and yet none of them.
+    const std::string close = "#define VKM_INCLUDED\n#define VKM_INCLUDED2\n#define XVKM_INCLUDED_2\n";
+    CHECK(stageOf(path, {"VKM_INCLUDED", "VKM_INCLUDED2", "XVKM_INCLUDED_2"}) == opened + close + source);
 
     setPrelude("");
-    CHECK(!has(sourceOf("plain.glsl"), "ANSWER"));
-}
-
-TEST("a program's defines come after the prelude, in the order they were given") {
-    writeText(scratch() / "plain.glsl", "void main() {}\n");
-    setPrelude("const int N = 1;\n");
-    const std::string path    = (scratch() / "plain.glsl").string();
-    const std::string prelude = versionLine() + "const int N = 1;\n";
-    const std::string defines = "#define SHADOWS\n#define _SKINNED_2\n";
-    CHECK(stageOf(path, {"SHADOWS", "_SKINNED_2"}) == prelude + defines + "#line 1 1\nvoid main() {}\n");
-    const std::string close =
-        "#define VKM_INCLUDED\n#define VKM_INCLUDED2\n#define XVKM_INCLUDED_2\n#line 1 1\n";
-    CHECK(has(stageOf(path, {"VKM_INCLUDED", "VKM_INCLUDED2", "XVKM_INCLUDED_2"}), close));
+    CHECK(stageOf(path) == versionLine() + source);
     CHECK(Vkm::Test::logText().empty());
 }
 
-TEST("an #include is replaced by the text of the file, found beside the file that names it") {
-    writeText(scratch() / "helper.glsl", HELPER);
-    const std::string uses = writtenOf("uses.glsl", "#include \"helper.glsl\"\nvoid main() {}\n");
-    CHECK(uses == HELPED + guarded(2, HELPER) + "#line 2 1\nvoid main() {}\n");
-
-    // Found from the folder of the file that names it, not from the working directory.
-    writeText(scratch() / "sub" / "leaf.glsl", "int leaf;\n");
-    writeText(scratch() / "sub" / "inner.glsl", "#include \"leaf.glsl\"\n");
-    writeText(scratch() / "outer.glsl", "#include \"sub/inner.glsl\"\n");
-    CHECK(has(sourceOf("outer.glsl"), "int leaf;"));
-
+TEST("an #include is replaced by the file's text, from beside the file that names it or the include folder") {
+    const std::string mark = "\xEF\xBB\xBF";
+    struct Row {
+        const char* what;
+        std::string helper;
+        std::string source;
+        std::string after;
+    };
+    const Row rows[] = {
+        {"as written", HELPER, "#include \"helper.glsl\"\nvoid main() {}\n", "void main() {}\n"},
+        {"CR LF line ends", "float helper() { return 1.0; }\r\n", "#include \"helper.glsl\"\r\nint \\\r\n    c;\r\n", "int \\\n    c;\n"},
+        {"byte order marks", mark + HELPER, mark + "#include \"helper.glsl\"\n", ""},
+    };
+    for (const Row& row : rows) {
+        std::printf("  %s\n", row.what);
+        writeText(scratch() / "helper.glsl", row.helper);
+        CHECK(writtenOf("uses.glsl", row.source) == HELPED + guarded(2, HELPER) + "#line 2 1\n" + row.after);
+    }
     writeText(scratch() / "commented.glsl", "// #include \"helper.glsl\"\nint only;\n");
     CHECK(!has(sourceOf("commented.glsl"), "float helper()"));
-}
 
-TEST("a file with CR LF line ends is read as one with LF line ends") {
-    writeText(scratch() / "helper.glsl", "float helper() { return 1.0; }\r\n");
-    const std::string crlf = "#include \"helper.glsl\"\r\nint \\\r\n    c;\r\nint d;\r\n";
-    const std::string lf   = "#line 2 1\nint \\\n    c;\nint d;\n";
-    CHECK(writtenOf("crlf.glsl", crlf) == HELPED + guarded(2, HELPER) + lf);
+    setShaderSources({scratch(), "include", {}});
+    writeText(scratch() / "include" / "leaf.glsl", "int shared;\n");
+    writeText(scratch() / "sub" / "inner.glsl", "#include \"leaf.glsl\"\n");
+    writeText(scratch() / "outer.glsl", "#include \"sub/inner.glsl\"\n");
+    CHECK(has(sourceOf("outer.glsl"), "int shared;"));
+    writeText(scratch() / "sub" / "leaf.glsl", "int own;\n");
+    CHECK(has(sourceOf("outer.glsl"), "int own;"));
+    CHECK(!has(sourceOf("outer.glsl"), "int shared;"));
 }
 
 TEST("after a file's first include, each line with a '#' in its code is followed by a #line") {
@@ -169,93 +174,46 @@ TEST("a file is copied in each time it is included, and a cycle of includes ends
     CHECK(pair == directive("b.glsl") + guarded(2, b) + "#line 2 1\nint a;\n");
 }
 
-TEST("a folder in place of a shader file throws that it cannot be opened") {
-    fs::create_directories(scratch() / "lighting");
-    writeText(scratch() / "uses.glsl", "#include \"lighting\"\nvoid main() {}\n");
-    const std::string folder   = "'" + (scratch() / "lighting").string() + "'";
-    const std::string includer = "'" + (scratch() / "uses.glsl").string() + "'";
-    const std::string stage    = thrown([] { sourceOf("lighting"); });
-    const std::string included = thrown([] { sourceOf("uses.glsl"); });
-    CHECK(stage == "Shader stage " + folder + " cannot be opened");
-    CHECK(included == "Shader include " + folder + ", named in " + includer + ", cannot be opened");
+TEST("a shader file that cannot be read throws, and the message names it and the file that includes it") {
+    fs::create_directories(scratch() / "folder");
+    const std::pair<const char*, const char*> files[] = {
+        {"missing.glsl", "#include \"gone.glsl\"\n"},
+        {"lighting.glsl", "#include \"folder\"\n"},
+        {"empty.glsl", "#include \"\"\n"},
+        {"unquoted.glsl", "int before;\n#include helper.glsl\n"},
+        {"prefixed.glsl", "#include x \"helper.glsl\"\n"},
+        {"split.glsl", "int before;\n#include \\\nhelper.glsl\n"},
+        {"program/compute.shader", "#include \"half.glsl\"\nvoid main() {}\n"},
+        {"program/half.glsl", "#include \"helper.glsl\n"},
+        {"stageless/vertex.shader", "void main() {}\n"},
+    };
+    for (const auto& [name, text] : files) writeText(scratch() / name, text);
 
-    // An empty path names the including file's folder.
-    writeText(scratch() / "empty.glsl", "#include \"\"\n");
-    const std::string ownFolder = "'" + (scratch() / "").string() + "'";
-    const std::string naming    = "'" + (scratch() / "empty.glsl").string() + "'";
-    const std::string empty     = thrown([] { sourceOf("empty.glsl"); });
-    CHECK(empty == "Shader include " + ownFolder + ", named in " + naming + ", cannot be opened");
-}
-
-TEST("a missing include throws with its own name and the file that includes it") {
-    writeText(scratch() / "uses.glsl", "#include \"gone.glsl\"\nvoid main() {}\n");
-    writeText(scratch() / "program" / "compute.shader", "#include \"gone.glsl\"\nvoid main() {}\n");
-    const std::string stage    = thrown([] { sourceOf("nope.glsl"); });
-    const std::string included = thrown([] { sourceOf("uses.glsl"); });
-    const std::string program  = thrown([] { Vkm::OpenGL::ComputeShader((scratch() / "program").string()); });
-    CHECK(has(stage, (scratch() / "nope.glsl").string()));
-    CHECK(has(included, (scratch() / "gone.glsl").string()));
-    CHECK(has(included, (scratch() / "uses.glsl").string()));
-    CHECK(has(program, (scratch() / "program" / "gone.glsl").string()));
-    CHECK(has(program, (scratch() / "program" / "compute.shader").string()));
-    CHECK(Vkm::Test::logText().empty());
-}
-
-TEST("an #include without a quoted path throws with its file and line") {
-    writeText(scratch() / "unquoted.glsl", "int before;\n#include helper.glsl\n");
-    writeText(scratch() / "prefixed.glsl", "#include x \"helper.glsl\"\n");
-    writeText(scratch() / "split.glsl", "int before;\n#include \\\nhelper.glsl\n");
-    writeText(scratch() / "program" / "compute.shader", "#include \"half.glsl\"\nvoid main() {}\n");
-    writeText(scratch() / "program" / "half.glsl", "#include \"helper.glsl\n");
-    const std::string stage    = thrown([] { sourceOf("unquoted.glsl"); });
-    const std::string program  = thrown([] { Vkm::OpenGL::ComputeShader((scratch() / "program").string()); });
+    const auto stage    = [](const char* name) { return [=] { sourceOf(name); }; };
+    const auto graphics = [](const char* name) { return [=] { Vkm::OpenGL::Shader((scratch() / name).string()); }; };
+    const auto compute  = [](const char* name) { return [=] { Vkm::OpenGL::ComputeShader((scratch() / name).string()); }; };
+    const auto at       = [](const char* name) { return "'" + (scratch() / name).string() + "'"; };
+    const std::string closed   = " cannot be opened";
     const std::string unquoted = ": an #include without a quoted path";
-    CHECK(stage == "Shader file '" + (scratch() / "unquoted.glsl").string() + "', line 2" + unquoted);
-    CHECK(has(thrown([] { sourceOf("prefixed.glsl"); }), "', line 1" + unquoted));
-    CHECK(has(thrown([] { sourceOf("split.glsl"); }), "', line 2" + unquoted));
-    CHECK(has(program, (scratch() / "program" / "half.glsl").string() + "', line 1" + unquoted));
-    CHECK(Vkm::Test::logText().empty());
-}
-
-TEST("a byte order mark at the start of a file is dropped") {
-    const std::string mark = "\xEF\xBB\xBF";
-    writeText(scratch() / "helper.glsl", mark + HELPER);
-    const std::string read = writtenOf("marked.glsl", mark + "#include \"helper.glsl\"\n");
-    CHECK(read == HELPED + guarded(2, HELPER) + "#line 2 1\n");
-}
-
-TEST("the log line of a reload has the library's name and the SHADER category") {
-    writeText(scratch() / "shaders" / "old.glsl", "int x;\n");
-
-    // The first look is only noted. No shader is live to rebuild.
-    setShaderSources({scratch() / "shaders", {}, {}});
-    CHECK(reloadChangedShaders(lookAtShaderFiles()) == 0u);
-    writeText(scratch() / "shaders" / "new.glsl", "int x;\n");
-    const fs::file_time_type later = fs::file_time_type::clock::now() + std::chrono::hours(1);
-    fs::last_write_time(scratch() / "shaders" / "new.glsl", later);
-    CHECK(reloadChangedShaders(lookAtShaderFiles()) == 0u);
-
-    std::istringstream log(Vkm::Test::logText());
-    int lines   = 0;
-    bool reload = false;
-    for (std::string text; std::getline(log, text);) {
-        const auto line = Vkm::Log::parseLine(text);
-        REQUIRE(line.has_value());
-        ++lines;
-        CHECK(line->suffix == "VKM-OPENGL");
-        CHECK(line->category == "SHADER");
-        if (line->message.find("Reloaded 0 shader") != std::string_view::npos) reload = true;
-    }
-    CHECK(lines == 1);
-    CHECK(reload);
-}
-
-TEST("a program folder without one of its stages throws with the missing file's name") {
-    writeText(scratch() / "half" / "vertex.shader", "void main() {}\n");
-    const std::string graphics = thrown([] { Vkm::OpenGL::Shader((scratch() / "half").string()); });
-    const std::string compute  = thrown([] { Vkm::OpenGL::ComputeShader((scratch() / "half").string()); });
-    CHECK(has(graphics, (scratch() / "half" / "fragment.shader").string()));
-    CHECK(has(compute, (scratch() / "half" / "compute.shader").string()));
+    struct Row {
+        std::function<void()> make;
+        std::string           said;
+    };
+    const Row rows[] = {
+        {stage("nope.glsl"), "Shader stage " + at("nope.glsl") + closed},
+        {stage("folder"), "Shader stage " + at("folder") + closed},
+        {graphics("stageless"), "Shader stage " + at("stageless/fragment.shader") + closed},
+        {compute("stageless"), "Shader stage " + at("stageless/compute.shader") + closed},
+        {stage("missing.glsl"), "Shader include " + at("gone.glsl") + ", named in " + at("missing.glsl") + "," + closed},
+        {stage("lighting.glsl"), "Shader include " + at("folder") + ", named in " + at("lighting.glsl") + "," + closed},
+        // An empty path names the folder of the file.
+        {stage("empty.glsl"), "Shader include " + at("") + ", named in " + at("empty.glsl") + "," + closed},
+        {stage("unquoted.glsl"), "Shader file " + at("unquoted.glsl") + ", line 2" + unquoted},
+        {stage("prefixed.glsl"), "Shader file " + at("prefixed.glsl") + ", line 1" + unquoted},
+        {stage("split.glsl"), "Shader file " + at("split.glsl") + ", line 2" + unquoted},
+        {compute("program"), "Shader file " + at("program/half.glsl") + ", line 1" + unquoted},
+    };
+    for (const Row& row : rows) CHECK(thrown(row.make) == row.said);
     CHECK(Vkm::Test::logText().empty());
 }
 
@@ -271,21 +229,14 @@ TEST("a look made on another thread is compared when it is handed over, and a fi
     CHECK(reloadChangedShaders(seen) == 0u);
     CHECK(Vkm::Test::logText().empty());
     CHECK(reloadChangedShaders(lookElsewhere()) == 0u);
-    CHECK(Vkm::Test::countInLog("Reloaded 0 shader") == 1);
-}
 
-TEST("an include is looked for beside its file first, and then in the include folder") {
-    writeText(scratch() / "shaders" / "include" / "camera.glsl", "int shared;\n");
-    const std::string includes = "#include \"camera.glsl\"\n#include \"local.glsl\"\n";
-    writeText(scratch() / "shaders" / "sky" / "compute.shader", includes);
-    writeText(scratch() / "shaders" / "sky" / "local.glsl", "int local;\n");
-    setShaderSources({scratch() / "shaders", "include", {}});
-    const std::string sky = stageOf(scratch() / "shaders" / "sky" / "compute.shader");
-    CHECK(has(sky, "int shared;\n"));
-    CHECK(has(sky, "int local;\n"));
-
-    writeText(scratch() / "shaders" / "sky" / "camera.glsl", "int own;\n");
-    const std::string own = stageOf(scratch() / "shaders" / "sky" / "compute.shader");
-    CHECK(has(own, "int own;\n"));
-    CHECK(!has(own, "int shared;"));
+    std::istringstream log(Vkm::Test::logText());
+    std::string text;
+    REQUIRE(std::getline(log, text));
+    const auto line = Vkm::Log::parseLine(text);
+    REQUIRE(line);
+    CHECK(line->suffix == "VKM-OPENGL");
+    CHECK(line->category == "SHADER");
+    CHECK(line->message.find("Reloaded 0 shader") != std::string_view::npos);
+    CHECK(!std::getline(log, text));
 }

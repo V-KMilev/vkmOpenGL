@@ -1,7 +1,5 @@
 // What the setters of the drawing state, and a framebuffer's clears and blits, change in GL.
 
-#include <EGL/egl.h>
-
 #include <array>
 #include <cstdint>
 #include <functional>
@@ -9,23 +7,17 @@
 
 #include <glm/glm.hpp>
 
-#include "vkm_opengl/buffer/buffer.h"
 #include "vkm_opengl/core/context.h"
 #include "vkm_opengl/core/gl.h"
-#include "vkm_opengl/core/load.h"
 #include "vkm_opengl/shader/shader.h"
 #include "vkm_opengl/target/frame_buffer.h"
-#include "vkm_opengl/texture/multisample_texture.h"
 #include "vkm_opengl/texture/texture.h"
-#include "vkm_opengl/vertex/vertex_array.h"
 
 #include "gpu/context.h"
-#include "refused.h"
 #include "vkm_test/check.h"
 #include "vkm_test/scratch.h"
 
 using namespace Vkm::OpenGL;
-using Vkm::OpenGLTest::REFUSED;
 
 namespace {
 
@@ -84,47 +76,6 @@ void GLAD_API_PTR clearingUnsigneds(GLuint framebuffer, GLenum buffer, GLint dra
 
 } // namespace
 
-TEST("the window's framebuffer binds, clears and takes a blit like any other") {
-    Vkm::OpenGLTest::requireDefaultFramebuffer(2, 2);
-    FrameBuffer window;
-    FrameBuffer drawn("drawn");
-    const Texture green("green", {GL_TEXTURE_2D, GL_RGBA8, 2, 2});
-    drawn.attach(GL_COLOR_ATTACHMENT0, green);
-    drawn.clearColor(0, glm::vec4(0.0f, 1.0f, 0.0f, 1.0f));
-    CHECK(window.id() == 0u);
-    drawn.bind();
-    window.bind();
-    CHECK(integerOf(GL_DRAW_FRAMEBUFFER_BINDING) == 0);
-    CHECK(integerOf(GL_READ_FRAMEBUFFER_BINDING) == 0);
-
-    const auto pixel = [] {
-        uint8_t rgba[4] = {};
-        glReadnPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, sizeof(rgba), rgba);
-        return glm::ivec4(rgba[0], rgba[1], rgba[2], rgba[3]);
-    };
-    window.clearColor(0, glm::vec4(1.0f, 0.0f, 1.0f, 1.0f));
-    CHECK(pixel() == glm::ivec4(255, 0, 255, 255));
-    FrameBuffer::blit(drawn, window, 0, 0, 2, 2, 0, 0, 2, 2, GL_COLOR_BUFFER_BIT, GL_NEAREST);
-    CHECK(pixel() == glm::ivec4(0, 255, 0, 255));
-}
-
-TEST("setDefaultState() sets the depth comparison and the culled faces that it is given") {
-    Vkm::OpenGLTest::requireContext();
-    setFaceCulling(true);
-    setCullFace(GL_FRONT);
-
-    setDefaultState(GL_GEQUAL, GL_NONE);
-    CHECK(glIsEnabled(GL_DEPTH_TEST) == GL_TRUE);
-    CHECK(integerOf(GL_DEPTH_FUNC) == GL_GEQUAL);
-    CHECK(glIsEnabled(GL_CULL_FACE) == GL_FALSE);
-    CHECK(integerOf(GL_CULL_FACE_MODE) == GL_BACK);
-
-    setDefaultState(GL_LESS, GL_FRONT);
-    CHECK(integerOf(GL_DEPTH_FUNC) == GL_LESS);
-    CHECK(glIsEnabled(GL_CULL_FACE) == GL_TRUE);
-    CHECK(integerOf(GL_CULL_FACE_MODE) == GL_FRONT);
-}
-
 TEST("setDefaultState() undoes what a pass set for itself, except the viewport and the scissor rectangle") {
     Vkm::OpenGLTest::requireContext();
     setViewport(1, 2, 3, 4);
@@ -133,6 +84,8 @@ TEST("setDefaultState() undoes what a pass set for itself, except the viewport a
     setBlending(true);
     setColorMask(false, false, false, false);
     setDepthWrite(false);
+    setFaceCulling(true);
+    setCullFace(GL_FRONT);
     setFrontFace(GL_CW);
     setBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     setPolygonMode(GL_LINE);
@@ -142,7 +95,11 @@ TEST("setDefaultState() undoes what a pass set for itself, except the viewport a
     setAlphaToCoverage(true);
     setDepthClamp(true);
 
-    setDefaultState(GL_LESS, GL_BACK);
+    setDefaultState(GL_GEQUAL, GL_NONE);
+    CHECK(glIsEnabled(GL_DEPTH_TEST) == GL_TRUE);
+    CHECK(integerOf(GL_DEPTH_FUNC) == GL_GEQUAL);
+    CHECK(glIsEnabled(GL_CULL_FACE) == GL_FALSE);
+    CHECK(integerOf(GL_CULL_FACE_MODE) == GL_BACK);
     GLboolean mask[4] = {};
     glGetBooleanv(GL_COLOR_WRITEMASK, mask);
     CHECK(mask[0] == GL_TRUE);
@@ -161,9 +118,14 @@ TEST("setDefaultState() undoes what a pass set for itself, except the viewport a
     CHECK(glIsEnabled(GL_SCISSOR_TEST) == GL_FALSE);
     CHECK(rectangleOf(GL_VIEWPORT) == std::array<GLint, 4>{1, 2, 3, 4});
     CHECK(rectangleOf(GL_SCISSOR_BOX) == std::array<GLint, 4>{5, 6, 7, 8});
+
+    setDefaultState(GL_LESS, GL_FRONT);
+    CHECK(integerOf(GL_DEPTH_FUNC) == GL_LESS);
+    CHECK(glIsEnabled(GL_CULL_FACE) == GL_TRUE);
+    CHECK(integerOf(GL_CULL_FACE_MODE) == GL_FRONT);
 }
 
-TEST("each setter of the rasterizing state reaches OpenGL") {
+TEST("a setter of the drawing state reaches OpenGL when it changes something, and only then") {
     Vkm::OpenGLTest::requireContext();
     setFrontFace(GL_CW);
     CHECK(integerOf(GL_FRONT_FACE) == GL_CW);
@@ -174,6 +136,15 @@ TEST("each setter of the rasterizing state reaches OpenGL") {
     CHECK(glIsEnabled(GL_POLYGON_OFFSET_LINE) == GL_TRUE);
     CHECK(floatOf(GL_POLYGON_OFFSET_FACTOR) == 1.5f);
     CHECK(floatOf(GL_POLYGON_OFFSET_UNITS) == 2.5f);
+    setPolygonOffset(GL_LINE, true, 2.0f, 2.5f);
+    CHECK(floatOf(GL_POLYGON_OFFSET_FACTOR) == 2.0f);
+    setPolygonOffset(GL_LINE, true, 2.0f, 3.0f);
+    CHECK(floatOf(GL_POLYGON_OFFSET_UNITS) == 3.0f);
+    setBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    setBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+    CHECK(integerOf(GL_BLEND_SRC_RGB) == GL_ONE);
+    setBlendFunc(GL_ONE, GL_ONE);
+    CHECK(integerOf(GL_BLEND_DST_RGB) == GL_ONE);
     setAlphaToCoverage(true);
     CHECK(glIsEnabled(GL_SAMPLE_ALPHA_TO_COVERAGE) == GL_TRUE);
     setDepthClamp(true);
@@ -187,26 +158,25 @@ TEST("each setter of the rasterizing state reaches OpenGL") {
     CHECK(rectangleOf(GL_VIEWPORT) == std::array<GLint, 4>{1, 2, 3, 4});
     setScissor(5, 6, 7, 8);
     CHECK(rectangleOf(GL_SCISSOR_BOX) == std::array<GLint, 4>{5, 6, 7, 8});
-}
 
-TEST("setting the color mask of every draw buffer undoes a mask set for one of them") {
-    Vkm::OpenGLTest::requireContext();
+    // A mask for every draw buffer undoes one that was set for a single buffer.
     setColorMask(1, false, false, false, false);
     setColorMask(true, true, true, true);
-    GLboolean mask[4] = {};
-    glGetBooleani_v(GL_COLOR_WRITEMASK, 1, mask);
-    CHECK(mask[0] == GL_TRUE);
-    CHECK(mask[1] == GL_TRUE);
-    CHECK(mask[2] == GL_TRUE);
-    CHECK(mask[3] == GL_TRUE);
-}
+    std::array<GLboolean, 4> written = {};
+    glGetBooleani_v(GL_COLOR_WRITEMASK, 1, written.data());
+    CHECK(written == std::array<GLboolean, 4>{GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE});
+    // Each set turns off one more channel, which is all that changes.
+    std::array<bool, 4> mask = {true, true, true, true};
+    for (size_t channel = 0; channel < mask.size(); ++channel) {
+        mask[channel] = false;
+        setColorMask(mask[0], mask[1], mask[2], mask[3]);
+        glGetBooleanv(GL_COLOR_WRITEMASK, written.data());
+        CHECK(written[channel] == GL_FALSE);
+    }
 
-TEST("setting a state to the value it already has makes no OpenGL call") {
-    Vkm::OpenGLTest::requireContext();
+    // Changed without the library's knowledge, so its own repeated sets make no GL call.
     setBlending(true);
     setDepthFunc(GL_GEQUAL);
-
-    // Set without the library's knowledge, so its own repeated sets make no GL call.
     glDisable(GL_BLEND);
     glDepthFunc(GL_LESS);
     setBlending(true);
@@ -215,34 +185,8 @@ TEST("setting a state to the value it already has makes no OpenGL call") {
     CHECK(integerOf(GL_DEPTH_FUNC) == GL_LESS);
 }
 
-TEST("a state of several values is set again when only one of them changed") {
-    Vkm::OpenGLTest::requireContext();
-    setBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-    setBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
-    CHECK(integerOf(GL_BLEND_SRC_RGB) == GL_ONE);
-    setBlendFunc(GL_ONE, GL_ONE);
-    CHECK(integerOf(GL_BLEND_DST_RGB) == GL_ONE);
-
-    // Each set turns off one more channel, which is all that changes.
-    std::array<bool, 4> mask = {true, true, true, true};
-    setColorMask(mask[0], mask[1], mask[2], mask[3]);
-    for (size_t channel = 0; channel < mask.size(); ++channel) {
-        mask[channel] = false;
-        setColorMask(mask[0], mask[1], mask[2], mask[3]);
-        GLboolean written[4] = {};
-        glGetBooleanv(GL_COLOR_WRITEMASK, written);
-        CHECK(written[channel] == GL_FALSE);
-    }
-
-    setPolygonOffset(GL_FILL, true, 1.0f, 1.0f);
-    setPolygonOffset(GL_FILL, true, 2.0f, 1.0f);
-    CHECK(floatOf(GL_POLYGON_OFFSET_FACTOR) == 2.0f);
-    setPolygonOffset(GL_FILL, true, 2.0f, 3.0f);
-    CHECK(floatOf(GL_POLYGON_OFFSET_UNITS) == 3.0f);
-}
-
-TEST("a framebuffer clears a draw buffer to a color, and a blit copies its pixels") {
-    Vkm::OpenGLTest::requireContext();
+TEST("a framebuffer says whether it is complete, and takes clears and blits, the window's too") {
+    Vkm::OpenGLTest::requireDefaultFramebuffer(2, 2);
     const Texture floats("floats", {GL_TEXTURE_2D, GL_RGBA8, 2, 2});
     const Texture uints("uints", {GL_TEXTURE_2D, GL_RGBA8UI, 2, 2});
     const Texture copy("copy", {GL_TEXTURE_2D, GL_RGBA8, 2, 2});
@@ -252,7 +196,10 @@ TEST("a framebuffer clears a draw buffer to a color, and a blit copies its pixel
     const GLenum both[2] = {GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1};
     source.setDrawBuffers(both, 2);
     FrameBuffer target("target");
+    CHECK(!target.isComplete());
+    CHECK(Vkm::Test::countInLog("incomplete: MISSING_ATTACHMENT") == 1);
     target.attach(GL_COLOR_ATTACHMENT0, copy);
+    CHECK(target.isComplete());
 
     source.clearColor(0, glm::vec4(1.0f, 0.0f, 0.0f, 1.0f));
     source.clearColorUnsigned(1, glm::uvec4(7));
@@ -261,6 +208,27 @@ TEST("a framebuffer clears a draw buffer to a color, and a blit copies its pixel
     CHECK(texelsOf(uints, GL_RGBA_INTEGER)[12] == 7);
     FrameBuffer::blit(source, target, 0, 0, 2, 2, 0, 0, 2, 2, GL_COLOR_BUFFER_BIT, GL_NEAREST);
     CHECK(texelsOf(copy) == texelsOf(floats));
+
+    // Depth is cleared while depth writes are off, and they stay off.
+    const Texture depth("depth", {GL_TEXTURE_2D, GL_DEPTH_COMPONENT32F, 2, 2});
+    target.attach(GL_DEPTH_ATTACHMENT, depth);
+    setDepthWrite(false);
+    target.clearDepth(0.25f);
+    float depths[4] = {};
+    glGetTextureImage(depth.id(), 0, GL_DEPTH_COMPONENT, GL_FLOAT, sizeof(depths), depths);
+    CHECK(depths[0] == 0.25f);
+    CHECK(integerOf(GL_DEPTH_WRITEMASK) == GL_FALSE);
+
+    FrameBuffer window;
+    const auto pixel = [] {
+        uint8_t rgba[4] = {};
+        glReadnPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, sizeof(rgba), rgba);
+        return glm::ivec4(rgba[0], rgba[1], rgba[2], rgba[3]);
+    };
+    window.clearColor(0, glm::vec4(0.0f, 1.0f, 1.0f, 1.0f));
+    CHECK(pixel() == glm::ivec4(0, 255, 255, 255));
+    FrameBuffer::blit(source, window, 0, 0, 2, 2, 0, 0, 2, 2, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    CHECK(pixel() == glm::ivec4(255, 0, 0, 255));
 }
 
 TEST("each clear runs with no program in use, and leaves in use the one that was") {
@@ -292,45 +260,4 @@ TEST("each clear runs with no program in use, and leaves in use the one that was
         CHECK(g_usedInClear == 0);
         CHECK(integerOf(GL_CURRENT_PROGRAM) == static_cast<GLint>(point.id()));
     }
-}
-
-TEST("a program bound once draws after a clear") {
-    // A window of one pixel, whose center the point covers.
-    Vkm::OpenGLTest::requireDefaultFramebuffer(1, 1);
-    const Shader point(pointFolder("point"));
-    const VertexArray none("none");
-    FrameBuffer window;
-    window.bind();
-    setViewport(0, 0, 1, 1);
-    point.bind();
-    window.clearColor(0, glm::vec4(0.0f, 0.0f, 0.0f, 1.0f));
-    none.drawArrays(GL_POINTS, 0, 1);
-    uint8_t rgba[4] = {};
-    glReadnPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, sizeof(rgba), rgba);
-    CHECK(rgba[0] == 255);
-}
-
-TEST("a framebuffer with nothing attached is incomplete, and says why") {
-    Vkm::OpenGLTest::requireContext();
-    const Texture color("color", {GL_TEXTURE_2D, GL_RGBA8, 2, 2});
-    const FrameBuffer empty("empty");
-    FrameBuffer attached("attached");
-    attached.attach(GL_COLOR_ATTACHMENT0, color);
-    CHECK(!empty.isComplete());
-    CHECK(attached.isComplete());
-    CHECK(Vkm::Test::countInLog("incomplete: MISSING_ATTACHMENT") == 1);
-}
-
-TEST("clearing the depth works while depth writes are off and leaves them off") {
-    Vkm::OpenGLTest::requireContext();
-    const Texture depth("depth", {GL_TEXTURE_2D, GL_DEPTH_COMPONENT32F, 2, 2});
-    FrameBuffer target("target");
-    target.attach(GL_DEPTH_ATTACHMENT, depth);
-
-    setDepthWrite(false);
-    target.clearDepth(0.25f);
-    float values[4] = {};
-    glGetTextureImage(depth.id(), 0, GL_DEPTH_COMPONENT, GL_FLOAT, sizeof(values), values);
-    CHECK(values[0] == 0.25f);
-    CHECK(integerOf(GL_DEPTH_WRITEMASK) == GL_FALSE);
 }

@@ -2,10 +2,9 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdio>
 #include <utility>
 #include <vector>
-
-#include "vkm_log/assert.h"
 
 #include "vkm_opengl/buffer/buffer.h"
 #include "vkm_opengl/buffer/fence.h"
@@ -15,12 +14,10 @@
 
 #include "gpu/context.h"
 #include "gpu/late.h"
-#include "refused.h"
 #include "vkm_test/check.h"
 
 using namespace Vkm::OpenGL;
 using Vkm::OpenGLTest::LateDraw;
-using Vkm::OpenGLTest::REFUSED;
 using Vkm::OpenGLTest::untilLate;
 
 namespace {
@@ -82,29 +79,60 @@ TEST("a ring keeps each write whole, at an offset that any shader block can bind
     CHECK(next.buffer != first.buffer);
     CHECK(held(first) == a);
     CHECK(held(next) == b);
+
+    // Given more room, each region moves to a larger buffer when its turn comes.
+    const std::vector<uint8_t> large = bytesFrom(1, 4 * SMALL_WRITES);
+    ring.reserve(4 * SMALL_WRITES);
+    for (uint32_t frame = 0; frame < 2 * StreamRing::FRAMES_IN_FLIGHT; ++frame) {
+        ring.endFrame();
+        const BufferSpan span = ring.write(large.data(), 4 * SMALL_WRITES);
+        CHECK(sizeOf(span.buffer) == GLint64{4 * SMALL_WRITES});
+        CHECK(held(span) == large);
+    }
 }
 
-TEST("a region that grows deletes its old buffer only once no frame can read it") {
+TEST("a buffer given up is deleted only once no frame in flight can read it") {
     Vkm::OpenGLTest::requireContext();
-    StreamRing ring;
+    StreamRing   ring;
+    DeviceStream device("device");
     const std::vector<uint8_t> small = bytesFrom(3, 64);
     const BufferSpan before = ring.write(small.data(), static_cast<uint32_t>(small.size()));
     const auto region = static_cast<uint32_t>(sizeOf(before.buffer));
 
     const std::vector<uint8_t> large = bytesFrom(5, 3 * region);
     const BufferSpan grown = ring.write(large.data(), static_cast<uint32_t>(large.size()));
-    CHECK(grown.buffer != before.buffer);
+    REQUIRE(grown.buffer != before.buffer);
     CHECK(held(grown) == large);
     CHECK(held(before) == small);
 
+    const GLuint shorter = device.upload(ring, small.data(), 64).buffer;
+    REQUIRE(device.upload(ring, large.data(), 1000).buffer != shorter);
+    Buffer handed("handed", 16);
+    const GLuint handedOver = handed.id();
+    ring.retire(std::move(handed));
+    CHECK(handed.id() == 0u);
+
+    struct GivenUp {
+        const char* by;
+        GLuint      buffer;
+    };
+    const GivenUp buffers[] = {
+        {"a ring whose region grew", before.buffer},
+        {"a device stream that grew", shorter},
+        {"its owner, with retire()", handedOver},
+    };
     for (uint32_t frame = 0; frame < StreamRing::FRAMES_IN_FLIGHT; ++frame) {
         ring.endFrame();
-        CHECK(glIsBuffer(before.buffer) == GL_TRUE);
-        ring.write(small.data(), static_cast<uint32_t>(small.size()));
+        for (const GivenUp& given : buffers) {
+            std::printf("  frame %u, %s\n", frame, given.by);
+            CHECK(glIsBuffer(given.buffer) == GL_TRUE);
+        }
+        ring.write(small.data(), 1);
     }
-    ring.endFrame();
-    ring.write(small.data(), static_cast<uint32_t>(small.size()));
-    CHECK(glIsBuffer(before.buffer) == GL_FALSE);
+    for (const GivenUp& given : buffers) {
+        std::printf("  at last, %s\n", given.by);
+        CHECK(glIsBuffer(given.buffer) == GL_FALSE);
+    }
 }
 
 TEST("fits() answers yes exactly when the next write stays in the same buffer") {
@@ -129,24 +157,6 @@ TEST("fits() answers yes exactly when the next write stays in the same buffer") 
                 CHECK(held(span) == std::vector<uint8_t>(bytes.begin(), bytes.begin() + more));
             }
         }
-    }
-}
-
-TEST("a ring given more room keeps every write whole as its regions move, a frame each, to buffers that large") {
-    Vkm::OpenGLTest::requireContext();
-    const std::vector<uint8_t> bytes = bytesFrom(1, 4 * SMALL_WRITES);
-    StreamRing ring(SMALL_WRITES);
-    for (uint32_t frame = 0; frame < StreamRing::FRAMES_IN_FLIGHT; ++frame) {
-        ring.write(bytes.data(), SMALL_WRITES);
-        ring.endFrame();
-    }
-    ring.reserve(4 * SMALL_WRITES);
-    for (uint32_t frame = 0; frame < 2 * StreamRing::FRAMES_IN_FLIGHT; ++frame) {
-        const BufferSpan span = ring.write(bytes.data(), 4 * SMALL_WRITES);
-        CHECK(sizeOf(span.buffer) == GLint64{4 * SMALL_WRITES});
-        CHECK(held(span) == bytes);
-        CHECK(ring.sized() == (frame + 1 >= StreamRing::FRAMES_IN_FLIGHT));
-        ring.endFrame();
     }
 }
 
@@ -185,51 +195,7 @@ TEST("a ring never overwrites data that the GPU may still read") {
     }
 }
 
-TEST("a device stream holds exactly what was uploaded last, whatever its length") {
-    Vkm::OpenGLTest::requireContext();
-    StreamRing   ring;
-    DeviceStream device("device");
-    CHECK(!device.span());
-
-    const std::vector<uint8_t> small = bytesFrom(1, 64);
-    const BufferSpan uploaded = device.upload(ring, small.data(), static_cast<uint32_t>(small.size()));
-    CHECK(uploaded.offset == 0u);
-    CHECK(uploaded.bytes == 64u);
-    CHECK(held(uploaded) == small);
-
-    const std::vector<uint8_t> large = bytesFrom(9, 1000);
-    const BufferSpan grown = device.upload(ring, large.data(), static_cast<uint32_t>(large.size()));
-    CHECK(device.span().bytes == 1000u);
-    CHECK(held(grown) == large);
-
-    CHECK(!device.upload(ring, large.data(), 0));
-    CHECK(!device.span());
-}
-
-TEST("a device stream keeps its data when it is resized, and a patch changes only its own range") {
-    Vkm::OpenGLTest::requireContext();
-    StreamRing   ring;
-    DeviceStream device("device");
-    std::vector<uint8_t> expected = bytesFrom(1, 64);
-    device.upload(ring, expected.data(), static_cast<uint32_t>(expected.size()));
-
-    const std::vector<uint8_t> patch = bytesFrom(200, 8);
-    device.patch(ring, 16, patch.data(), static_cast<uint32_t>(patch.size()));
-    std::copy(patch.begin(), patch.end(), expected.begin() + 16);
-    CHECK(held(device.span()) == expected);
-
-    // More than the device buffer holds.
-    const GLuint before = device.span().buffer;
-    device.resize(ring, 1000);
-    CHECK(device.span().buffer != before);
-    CHECK(device.span().bytes == 1000u);
-    CHECK(held(BufferSpan{device.span().buffer, 0, 64}) == expected);
-
-    device.resize(ring, 10);
-    CHECK(held(device.span()) == std::vector<uint8_t>(expected.begin(), expected.begin() + 10));
-}
-
-TEST("a device stream with room made ahead keeps its data, its length and its buffer up to that room") {
+TEST("a device stream holds what was uploaded and patched, through each change of its length and its room") {
     Vkm::OpenGLTest::requireContext();
     StreamRing   ring;
     DeviceStream device("device");
@@ -237,78 +203,36 @@ TEST("a device stream with room made ahead keeps its data, its length and its bu
     CHECK(!device.span());
 
     std::vector<uint8_t> expected = bytesFrom(1, 64);
-    const GLuint small = device.upload(ring, expected.data(), static_cast<uint32_t>(expected.size())).buffer;
-    device.reserve(ring, 1000);
-    const GLuint roomy = device.span().buffer;
-    CHECK(roomy != small);
-    CHECK(device.span().bytes == 64u);
+    const BufferSpan uploaded = device.upload(ring, expected.data(), static_cast<uint32_t>(expected.size()));
+    CHECK(uploaded.offset == 0u);
+    CHECK(held(uploaded) == expected);
+
+    const std::vector<uint8_t> patch = bytesFrom(200, 8);
+    device.patch(ring, 16, patch.data(), static_cast<uint32_t>(patch.size()));
+    std::copy(patch.begin(), patch.end(), expected.begin() + 16);
     CHECK(held(device.span()) == expected);
 
+    // Room past the buffer's end is a new buffer, and room that the buffer has changes nothing.
+    device.reserve(ring, 1000);
+    const GLuint roomy = device.span().buffer;
+    CHECK(roomy != uploaded.buffer);
+    CHECK(held(device.span()) == expected);
     device.reserve(ring, 10);
     device.resize(ring, 1000);
     CHECK(device.span().buffer == roomy);
+    CHECK(device.span().bytes == 1000u);
     CHECK(held(BufferSpan{roomy, 0, 64}) == expected);
-}
 
-TEST("a device stream refuses a patch past its length and changes nothing") {
-    const auto patch = [](uint32_t offset) {
-        return Vkm::Test::inChild([=] {
-            Vkm::OpenGLTest::requireContext();
-            StreamRing   ring;
-            DeviceStream device("device");
-            const std::vector<uint8_t> bytes = bytesFrom(1, 8);
-            device.upload(ring, bytes.data(), 8);
-            // The whole device buffer, which is larger than the stream's 8 bytes.
-            GLint size = 0;
-            glGetNamedBufferParameteriv(device.span().buffer, GL_BUFFER_SIZE, &size);
-            const BufferSpan whole{device.span().buffer, 0, static_cast<uint32_t>(size)};
-            const std::vector<uint8_t> before  = held(whole);
-            const std::vector<uint8_t> patched = bytesFrom(100, 4);
-            device.patch(ring, offset, patched.data(), 4);
-            CHECK((held(whole) == before) == (offset > 4));
-            CHECK(glGetError() == GL_NO_ERROR);
-        });
-    };
-    Vkm::OpenGLTest::requireChildContext();
-    REQUIRE(patch(4) == Vkm::Test::Ended::Returned);
-    CHECK(patch(5) == REFUSED);
-    // Adding the bytes to the offset wraps to a sum that would fit.
-    CHECK(patch(0xFFFFFFFEu) == REFUSED);
-    CHECK(Vkm::Test::countInLog("overrun a 8 byte span") == 2);
-}
+    // More than the buffer holds.
+    device.resize(ring, 4000);
+    CHECK(device.span().buffer != roomy);
+    CHECK(device.span().bytes == 4000u);
+    CHECK(held(BufferSpan{device.span().buffer, 0, 64}) == expected);
+    device.resize(ring, 10);
+    CHECK(held(device.span()) == std::vector<uint8_t>(expected.begin(), expected.begin() + 10));
 
-TEST("a retired buffer is deleted once no frame in flight can read it") {
-    Vkm::OpenGLTest::requireContext();
-    StreamRing ring;
-    const uint8_t byte = 1;
-    ring.write(&byte, 1);
-    Buffer handed("handed", 16);
-    const GLuint name = handed.id();
-    ring.retire(std::move(handed));
-    CHECK(handed.id() == 0u);
-    // Deleted at the first write after FRAMES_IN_FLIGHT frames have ended.
-    for (uint32_t frame = 0; frame < StreamRing::FRAMES_IN_FLIGHT; ++frame) {
-        ring.endFrame();
-        CHECK(glIsBuffer(name) == GL_TRUE);
-        ring.write(&byte, 1);
-    }
-    CHECK(glIsBuffer(name) == GL_FALSE);
-}
-
-TEST("a device stream that grows keeps its old buffer until no frame in flight can read it") {
-    Vkm::OpenGLTest::requireContext();
-    StreamRing   ring;
-    DeviceStream device("device");
-    const std::vector<uint8_t> small = bytesFrom(1, 64);
-    const std::vector<uint8_t> large = bytesFrom(9, 1000);
-    const GLuint before = device.upload(ring, small.data(), static_cast<uint32_t>(small.size())).buffer;
-    device.upload(ring, large.data(), static_cast<uint32_t>(large.size()));
-    REQUIRE(device.span().buffer != before);
-    CHECK(glIsBuffer(before) == GL_TRUE);
-    for (uint32_t frame = 0; frame < StreamRing::FRAMES_IN_FLIGHT; ++frame) {
-        ring.endFrame();
-        CHECK(glIsBuffer(before) == GL_TRUE);
-        ring.write(small.data(), 1);
-    }
-    CHECK(glIsBuffer(before) == GL_FALSE);
+    const std::vector<uint8_t> large = bytesFrom(9, 9000);
+    CHECK(held(device.upload(ring, large.data(), static_cast<uint32_t>(large.size()))) == large);
+    CHECK(!device.upload(ring, large.data(), 0));
+    CHECK(!device.span());
 }
