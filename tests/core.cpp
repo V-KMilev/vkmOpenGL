@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 
+#include "vkm_opengl/core/debug.h"
 #include "vkm_opengl/core/gl.h"
 #include "vkm_opengl/core/load.h"
 #include "vkm_opengl/detail/error_handle.h"
@@ -97,4 +98,14 @@ TEST("the error check runs its call once, logs each OpenGL error and stops the p
     VKM_OPENGL_CHECK(++calls);
     if (calls == 0) VKM_OPENGL_CHECK(++calls);
     CHECK(calls == 1);
+}
+
+TEST("a program can ask whether the driver ran out of memory, which it answers once, and any other error is logged") {
+    g_queue         = {GL_INVALID_VALUE, GL_OUT_OF_MEMORY, GL_NO_ERROR};
+    g_read          = 0;
+    glad_glGetError = queuedError;
+    CHECK(Vkm::OpenGL::ranOutOfMemory());
+    CHECK(Vkm::Test::countInLog("[ERROR] An earlier call left GL error 0x501") == 1);
+    CHECK(!Vkm::OpenGL::ranOutOfMemory());
+    CHECK(Vkm::Test::countInLog("GL error") == 1);
 }

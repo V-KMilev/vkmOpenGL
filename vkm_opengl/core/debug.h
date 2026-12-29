@@ -11,4 +11,13 @@ namespace Vkm::OpenGL {
  */
 void enableGLDebugLogging();
 
+/**
+ * @brief Whether the driver has run out of memory since this was last asked.
+ *
+ * It empties OpenGL's error queue, and logs any other error that it finds there. The question can wait for the driver's own thread, so ask it once a world has loaded, not in every frame.
+ *
+ * @return True when something made since then has no memory behind it.
+ */
+bool ranOutOfMemory();
+
 } // namespace Vkm::OpenGL

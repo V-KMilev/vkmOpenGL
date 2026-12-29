@@ -54,6 +54,6 @@ vkm_test_includes("vkm_opengl: every file includes only headers that it is allow
 vkm_test_consumer("vkm_opengl: a project can add the library, and is told when glm or vkm_log is missing" ${PROJECT_NAME}
     REQUIRES glm vkm_log
 )
-vkm_test_calls("vkm_opengl: the library asks OpenGL for errors only when VKM_OPENGL_CHECKS is on" ${PROJECT_NAME} "Vkm::OpenGL::checkGLError"
+vkm_test_calls("vkm_opengl: the library checks its calls for errors only when VKM_OPENGL_CHECKS is on" ${PROJECT_NAME} "Vkm::OpenGL::checkGLError"
     CALLED $<BOOL:${VKM_OPENGL_CHECKS}>
 )
