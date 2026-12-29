@@ -72,4 +72,13 @@ void enableGLDebugLogging() {
     LOG_INFO("GL debug output enabled");
 }
 
+bool ranOutOfMemory() {
+    bool ranOut = false;
+    for (const GLenum error : takeGLErrors()) {
+        if (error == GL_OUT_OF_MEMORY) ranOut = true;
+        else                           LOG_ERROR("An earlier call left GL error 0x%X", error);
+    }
+    return ranOut;
+}
+
 } // namespace Vkm::OpenGL
