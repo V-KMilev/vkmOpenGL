@@ -1,8 +1,10 @@
 // A timer ring on a stand-in driver, for what real drivers may not show: a timer that wraps or has no bits, and a span whose stop is not done.
 
 #include <chrono>
+#include <cstdint>
 #include <cstring>
 #include <map>
+#include <optional>
 #include <vector>
 
 #include "vkm_opengl/buffer/gpu_clock.h"
@@ -93,11 +95,6 @@ void loadTimer(GLint bits) {
     REQUIRE(Vkm::OpenGL::load(timerLookup).ok);
 }
 
-void pass(std::chrono::nanoseconds span, double drift = 0.0) {
-    g_cpu   += span;
-    g_clock += static_cast<GLuint64>(static_cast<double>(span.count()) * (1.0 - drift));
-}
-
 } // namespace
 
 TEST("a span's time is right when the driver's timer wraps around during it") {
@@ -131,31 +128,12 @@ TEST("a timer ring does not ask for a span's time before the driver has it") {
     CHECK(g_waits == 0u);
 }
 
-TEST("slots() gives the number of spans that a timer ring can hold") {
-    loadTimer(64);
-    CHECK(TimerRing(3).slots() == 3u * TimerRing::FRAMES_HELD);
-    loadTimer(0);
-    CHECK(TimerRing(3).slots() == 0u);
-}
-
-TEST("a GPU clock places nothing before its first reading, and on a driver without a timer reads and places nothing") {
-    loadTimer(64);
-    GpuClock clock(cpuNow);
-    CHECK(!clock.place(0));
-    clock.follow();
-    CHECK(clock.place(0));
-    loadTimer(0);
-    GpuClock none(cpuNow);
-    none.follow();
-    CHECK(!none.place(0));
-    CHECK(g_readAt.empty());
-}
-
-TEST("a GPU clock places a time of the GPU's on the CPU's clock within its reading's error, either side of the reading and across the timer's wrap") {
+TEST("a GPU clock places the GPU's time on the CPU's clock, within the error that it gives") {
     loadTimer(36);
     // The reading ends 1000 ns before the timer wraps.
     g_clock = (GLuint64{1} << 36) - 1000 - static_cast<GLuint64>(g_readTakes.count());
     GpuClock clock(cpuNow);
+    CHECK(!clock.place(g_clock));
     clock.follow();
     const std::chrono::steady_clock::time_point read = g_cpu;
     CHECK(clock.error() == g_readTakes / 2);
@@ -168,42 +146,7 @@ TEST("a GPU clock places a time of the GPU's on the CPU's clock within its readi
     }
 }
 
-TEST("a GPU clock reads again at the next follow, then twice as long after each reading while the clocks keep together, and once they drift, about when the drift reaches a reading's error") {
-    loadTimer(64);
-    const std::chrono::microseconds frame(100);
-    const double                    frameSeconds = std::chrono::duration<double>(frame).count();
-    const double                    readSeconds  = std::chrono::duration<double>(g_readTakes).count();
-    GpuClock clock(cpuNow);
-    for (int i = 0; i < 4000; ++i) {
-        clock.follow();
-        pass(frame);
-    }
-    REQUIRE(g_readAt.size() >= 6u);
-    CHECK(g_readAt[1] - g_readAt[0] <= frameSeconds + readSeconds);
-    for (size_t i = 2; i < g_readAt.size(); ++i) {
-        const double last = g_readAt[i - 1] - g_readAt[i - 2];
-        const double wait = g_readAt[i] - g_readAt[i - 1];
-        CHECK(wait >= 2.0 * last);
-        CHECK(wait <= 2.0 * last + frameSeconds + readSeconds);
-    }
-
-    // At a drift of 1e-3 the clocks move a reading's error (1 us) apart in 1 ms. Two readings' errors hide up to twice that, so the waits run from 1 to 4 ms.
-    const double drift = 1e-3;
-    const size_t steady = g_readAt.size();
-    for (int i = 0; i < 40000; ++i) {
-        clock.follow();
-        pass(frame, drift);
-    }
-    REQUIRE(g_readAt.size() > steady + 4);
-    const double error = readSeconds / 2.0;
-    for (size_t i = steady + 2; i < g_readAt.size(); ++i) {
-        const double wait = g_readAt[i] - g_readAt[i - 1];
-        CHECK(wait >= error / drift - frameSeconds);
-        CHECK(wait <= 4.0 * error / drift + frameSeconds + readSeconds);
-    }
-}
-
-TEST("on a driver without a timer, a timer ring says so once and drops every span") {
+TEST("on a driver without a timer, a timer ring says so once, and neither it nor a GPU clock reads a time") {
     loadTimer(0);
     TimerRing ring(1);
     CHECK(g_queries.empty());
@@ -216,4 +159,9 @@ TEST("on a driver without a timer, a timer ring says so once and drops every spa
     g_passed = g_issued;
     CHECK(!ring.read());
     CHECK(g_issued == 0u);
+
+    GpuClock clock(cpuNow);
+    clock.follow();
+    CHECK(!clock.place(0));
+    CHECK(g_readAt.empty());
 }

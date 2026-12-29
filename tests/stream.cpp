@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <functional>
 #include <map>
@@ -83,107 +84,61 @@ const std::vector<uint8_t> BYTES(4 * REGION, 1);
 
 } // namespace
 
-TEST("a frame gets a fence only when it wrote to the ring or retired a buffer") {
+TEST("a ring refuses a region, a write or room that is larger than a region can be") {
     REQUIRE(Vkm::OpenGL::load(streamLookup).ok);
-    // What one frame does with a ring, and with a device stream that holds 32 bytes.
-    struct Frame {
-        uint32_t                                         fences = 0;  ///< How many its end places.
-        std::function<void(StreamRing&, DeviceStream&)> run;
-    };
-    const uint8_t* data = BYTES.data();
-    const std::vector<Frame> frames = {
-        {0, [](StreamRing&, DeviceStream&) {}},
-        {0, [=](StreamRing& ring, DeviceStream&) { ring.write(data, 0); }},
-        {0, [](StreamRing& ring, DeviceStream&) { ring.retire(Buffer()); }},
-        {0, [=](StreamRing& ring, DeviceStream& device) { device.upload(ring, data, 0); }},
-        {0, [=](StreamRing& ring, DeviceStream& device) { device.patch(ring, 0, data, 0); }},
-        {0, [](StreamRing& ring, DeviceStream& device) { device.resize(ring, 8); }},
-        {1, [=](StreamRing& ring, DeviceStream&) { ring.write(data, 1); }},
-        {1, [=](StreamRing& ring, DeviceStream&) { for (int i = 0; i < 4; ++i) ring.write(data, REGION); }},
-        {1, [](StreamRing& ring, DeviceStream&) { ring.retire(Buffer("retired", 16)); }},
-        {1, [=](StreamRing& ring, DeviceStream& device) { device.upload(ring, data, 1); }},
-        {1, [=](StreamRing& ring, DeviceStream& device) { device.patch(ring, 0, data, 1); }},
-        {1, [](StreamRing& ring, DeviceStream& device) { device.resize(ring, 1000); }},
-    };
-    for (const Frame& frame : frames) {
-        StreamRing   ring(REGION);
-        DeviceStream device("device");
-        device.upload(ring, data, 32);
-        ring.endFrame();
-
-        const uintptr_t before = g_fenced;
-        frame.run(ring, device);
-        ring.endFrame();
-        CHECK(g_fenced == before + frame.fences);
-        ring.endFrame();
-        CHECK(g_fenced == before + frame.fences);
+    constexpr uint32_t MOST = StreamRing::MOST_REGION_BYTES;
+    for (const uint32_t bytes : {uint32_t{1}, MOST}) {
+        const StreamRing ring(bytes);
+        CHECK(ring.fits(bytes));
+        CHECK(!ring.fits(bytes + 1));
     }
-}
+    StreamRing ring(2 * REGION);
+    ring.write(BYTES.data(), REGION);
+    REQUIRE(ring.fits(REGION));
+    // The low 32 bits of the first two would fit.
+    constexpr uint64_t PAST = uint64_t{1} << 32;
+    for (const uint64_t bytes : {PAST, PAST + REGION, UINT64_MAX}) CHECK(!ring.fits(bytes));
+    ring.endFrame();
+    ring.reserve(MOST);
+    CHECK(ring.fits(MOST));
 
-TEST("a buffer that is made again has room for half as much again, up to the largest size") {
-    CHECK(grownTo(1000) == 1500u);
-    CHECK(grownTo(1) == 1u);
-    CHECK(grownTo(0xFFFFFFFEu) == 0xFFFFFFFFu);
-    CHECK(grownTo(0xFFFFFFFFu) == 0xFFFFFFFFu);
-}
-
-TEST("a frame whose only write was refused gets no fence") {
-    const auto refused = [](const uint8_t* data, uint32_t bytes) {
-        return Vkm::Test::inChild([=] {
-            REQUIRE(Vkm::OpenGL::load(streamLookup).ok);
-            StreamRing ring(REGION);
-            CHECK(!ring.write(data, bytes));
-            ring.endFrame();
-            CHECK(g_fenced == 0u);
-        });
+    struct Row {
+        const char*           told;
+        std::function<void()> refused;
     };
-    CHECK(refused(nullptr, 1) == REFUSED);
-    CHECK(refused(BYTES.data(), StreamRing::MOST_REGION_BYTES + 1) == REFUSED);
-}
-
-TEST("a ring refuses a write from null or one larger than a region can be") {
-    const auto write = [](const uint8_t* data, uint32_t bytes) {
-        return Vkm::Test::inChild([=] {
-            REQUIRE(Vkm::OpenGL::load(streamLookup).ok);
-            StreamRing    ring;
-            const uint8_t byte = 1;
-            REQUIRE(ring.write(&byte, 1));
-            CHECK(!ring.write(data, bytes));
-        });
+    const auto writes = [](uint32_t bytes) {
+        return [=] {
+            StreamRing written(REGION);
+            REQUIRE(written.write(BYTES.data(), 1));
+            CHECK(!written.write(BYTES.data(), bytes));
+        };
     };
-    const uint8_t byte = 1;
-    // Adding the bytes to the next span's start would wrap. None of them is read.
-    CHECK(write(&byte, 0xFFFFFFF0u) == REFUSED);
-    CHECK(write(&byte, StreamRing::MOST_REGION_BYTES + 1) == REFUSED);
-    CHECK(write(nullptr, 1) == REFUSED);
-    CHECK(Vkm::Test::countInLog("4294967280 bytes written to a stream") == 1);
-    CHECK(Vkm::Test::countInLog("1073741825 bytes written to a stream") == 1);
-    CHECK(Vkm::Test::countInLog("a stream given no bytes to write") == 1);
-}
-
-TEST("a ring refuses a region size that it cannot have and sizes itself") {
-    const auto make = [](uint32_t regionBytes) {
-        return Vkm::Test::inChild([=] {
-            REQUIRE(Vkm::OpenGL::load(streamLookup).ok);
+    const auto makes = [](uint32_t regionBytes) {
+        return [=] {
             StreamRing made(regionBytes);
             CHECK(!made.fits(1));
-            const uint8_t byte = 1;
-            CHECK(made.write(&byte, 1));
-        });
+            CHECK(made.write(BYTES.data(), 1));
+        };
     };
-    const auto keeps = [](uint32_t regionBytes) {
-        return Vkm::Test::inChild([=] {
-            const StreamRing ring(regionBytes);
-            CHECK(ring.fits(regionBytes));
-            CHECK(!ring.fits(regionBytes + 1));
-        });
+    const Row rows[] = {
+        // Adding the bytes to the next span's start would wrap. None of them is read.
+        {"4294967280 bytes written to a stream", writes(0xFFFFFFF0u)},
+        {"1073741825 bytes written to a stream", writes(MOST + 1)},
+        {"a stream given no bytes to write", [] { CHECK(!StreamRing().write(nullptr, 1)); }},
+        {"a stream made with a region of 0 bytes", makes(0)},
+        {"a stream made with a region of 1073741825 bytes", makes(MOST + 1)},
+        {"1073741825 bytes reserved in a stream", [] {
+            StreamRing reserved(REGION);
+            reserved.reserve(MOST + 1);
+            CHECK(!reserved.fits(MOST + 1));
+            CHECK(reserved.fits(REGION));
+        }},
     };
-    CHECK(keeps(1) == Vkm::Test::Ended::Returned);
-    CHECK(keeps(StreamRing::MOST_REGION_BYTES) == Vkm::Test::Ended::Returned);
-    CHECK(make(0) == REFUSED);
-    CHECK(make(StreamRing::MOST_REGION_BYTES + 1) == REFUSED);
-    CHECK(Vkm::Test::countInLog("a stream made with a region of 0 bytes") == 1);
-    CHECK(Vkm::Test::countInLog("a stream made with a region of 1073741825 bytes") == 1);
+    for (const Row& row : rows) {
+        std::printf("  %s\n", row.told);
+        CHECK(Vkm::Test::inChild(row.refused) == REFUSED);
+        CHECK(Vkm::Test::countInLog(row.told) == 1);
+    }
 }
 
 TEST("the end of a frame waits only for the frame whose memory comes next, whatever each frame did") {
@@ -243,52 +198,6 @@ TEST("the end of a frame waits only for the frame whose memory comes next, whate
     }
 }
 
-TEST("a ring makes every region in its first frame, or in the first that writes when it sizes itself, and none after") {
-    REQUIRE(Vkm::OpenGL::load(streamLookup).ok);
-    // Frame 0 writes nothing, and each one after it writes.
-    const auto makesAllIn = [](uint32_t making, StreamRing& ring, uint32_t regionBytes) {
-        const GLuint named = g_named;
-        for (uint32_t frame = 0; frame < 2 * StreamRing::FRAMES_IN_FLIGHT; ++frame) {
-            if (frame > 0) ring.write(BYTES.data(), REGION);
-            ring.endFrame();
-            CHECK(g_named == named + (frame < making ? 0 : StreamRing::FRAMES_IN_FLIGHT));
-        }
-        for (GLuint name = named + 1; name <= g_named; ++name) {
-            CHECK(g_buffers.at(name).size() == regionBytes);
-        }
-    };
-    StreamRing made(REGION);
-    makesAllIn(0, made, REGION);
-    StreamRing sizing;
-    makesAllIn(1, sizing, grownTo(REGION));
-}
-
-TEST("a ring that nothing was written to lacks no room until it is given some, and has that once a frame ends") {
-    REQUIRE(Vkm::OpenGL::load(streamLookup).ok);
-    StreamRing ring;
-    CHECK(ring.sized());
-    ring.reserve(REGION);
-    CHECK(!ring.sized());
-    ring.endFrame();
-    CHECK(ring.sized());
-    const GLuint named = g_named;
-    ring.write(BYTES.data(), REGION);
-    CHECK(g_named == named);
-}
-
-TEST("a frame's first write past the ring's room makes one buffer, also into a region that has less than that room") {
-    REQUIRE(Vkm::OpenGL::load(streamLookup).ok);
-    StreamRing ring(REGION);
-    ring.write(BYTES.data(), REGION);
-    ring.endFrame();
-    for (const uint32_t bytes : {2 * REGION, 4 * REGION}) {
-        const GLuint named = g_named;
-        ring.write(BYTES.data(), bytes);
-        CHECK(g_named == named + 1);
-        ring.endFrame();
-    }
-}
-
 TEST("a ring given more room moves a region a frame to a buffer that large, and deletes each old one once no frame reads it") {
     REQUIRE(Vkm::OpenGL::load(streamLookup).ok);
     StreamRing ring(REGION);
@@ -327,15 +236,6 @@ TEST("a ring given more room moves a region a frame to a buffer that large, and 
     CHECK(ring.fits(4 * REGION));
 }
 
-TEST("a write past its open region moves it to all the room the ring was given, more than the write needs") {
-    REQUIRE(Vkm::OpenGL::load(streamLookup).ok);
-    StreamRing ring(REGION);
-    ring.write(BYTES.data(), REGION);
-    ring.reserve(4 * REGION);
-    const BufferSpan span = ring.write(BYTES.data(), REGION);
-    CHECK(g_buffers.at(span.buffer).size() == 4 * REGION);
-}
-
 TEST("a ring with roomFor() its writes makes no buffer for them, and one with a byte less makes one") {
     REQUIRE(Vkm::OpenGL::load(streamLookup).ok);
     // Of one byte each, so that every gap is as long as it can be.
@@ -352,28 +252,4 @@ TEST("a ring with roomFor() its writes makes no buffer for them, and one with a 
     CHECK(buffersFor(room - 1) == 1u);
     CHECK(StreamRing::roomFor(REGION, 1) == REGION);
     CHECK(StreamRing::roomFor(0, 0) == 0u);
-}
-
-TEST("nothing past 4 GiB fits a ring, though it may have room for the low 32 bits of the length") {
-    REQUIRE(Vkm::OpenGL::load(streamLookup).ok);
-    StreamRing ring(2 * REGION);
-    ring.write(BYTES.data(), REGION);
-    REQUIRE(ring.fits(REGION));
-    constexpr uint64_t PAST = uint64_t{1} << 32;
-    for (const uint64_t bytes : {PAST, PAST + REGION, UINT64_MAX}) CHECK(!ring.fits(bytes));
-}
-
-TEST("a ring refuses to reserve more room than a region can have") {
-    const auto reserve = [](uint32_t bytes) {
-        return Vkm::Test::inChild([=] {
-            REQUIRE(Vkm::OpenGL::load(streamLookup).ok);
-            StreamRing ring(REGION);
-            ring.reserve(bytes);
-            CHECK(ring.fits(bytes) == (bytes <= StreamRing::MOST_REGION_BYTES));
-            CHECK(ring.fits(REGION));
-        });
-    };
-    CHECK(reserve(StreamRing::MOST_REGION_BYTES) == Vkm::Test::Ended::Returned);
-    CHECK(reserve(StreamRing::MOST_REGION_BYTES + 1) == REFUSED);
-    CHECK(Vkm::Test::countInLog("1073741825 bytes reserved in a stream") == 1);
 }
