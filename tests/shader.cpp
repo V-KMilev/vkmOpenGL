@@ -192,7 +192,7 @@ TEST("a shader file that cannot be read throws, and the message names it and the
     const auto stage    = [](const char* name) { return [=] { sourceOf(name); }; };
     const auto graphics = [](const char* name) { return [=] { Vkm::OpenGL::Shader((scratch() / name).string()); }; };
     const auto compute  = [](const char* name) { return [=] { Vkm::OpenGL::ComputeShader((scratch() / name).string()); }; };
-    const auto at       = [](const char* name) { return "'" + (scratch() / name).string() + "'"; };
+    const auto at       = [](const char* name) { return "'" + (scratch() / name).make_preferred().string() + "'"; };
     const std::string closed   = " cannot be opened";
     const std::string unquoted = ": an #include without a quoted path";
     struct Row {
