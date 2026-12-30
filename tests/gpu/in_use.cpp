@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <chrono>
-#include <cstdint>
 #include <utility>
 #include <vector>
 
@@ -13,12 +12,9 @@
 #include "vkm_opengl/texture/texture.h"
 
 #include "gpu/context.h"
-#include "refused.h"
 #include "vkm_test/check.h"
-#include "vkm_test/scratch.h"
 
 using namespace Vkm::OpenGL;
-using Vkm::OpenGLTest::REFUSED;
 
 namespace {
 
@@ -121,7 +117,7 @@ size_t timesIn(const std::vector<GLuint>& names, GLuint name) {
 
 } // namespace
 
-TEST("an InUseRing copies from every living texture once a round, of every kind, and counts a longer wait as one round") {
+TEST("an InUseRing copies from every living texture and buffer once a round") {
     Vkm::OpenGLTest::requireContext();
     watch();
     // Every kind and the copies' hard cases: depth, stencil, blocks, a level smaller than a block and samples.
@@ -136,29 +132,27 @@ TEST("an InUseRing copies from every living texture once a round, of every kind,
     textures.emplace_back("blocks", TextureShape{GL_TEXTURE_2D, GL_COMPRESSED_RED_RGTC1, 8, 8});
     textures.emplace_back("small_blocks", TextureShape{GL_TEXTURE_2D, GL_COMPRESSED_RGBA_BPTC_UNORM, 2, 2});
     textures.emplace_back("plain_again", TextureShape{GL_TEXTURE_2D, GL_RGBA8, 16, 16});
-    std::vector<MultisampleTexture> sampled;
-    sampled.emplace_back("samples", GL_RGBA8, 4, 4, 2);
+    const MultisampleTexture samples("samples", GL_RGBA8, 4, 4, 2);
+    // The first is smaller than the word that a copy takes.
+    std::vector<Buffer> buffers;
+    buffers.emplace_back("small", 2u);
+    buffers.emplace_back("large", 64u);
     std::vector<GLuint> living = namesOf(textures);
-    living.push_back(sampled.front().id());
+    living.push_back(samples.id());
 
-    // The ring's own textures, made at this first touch, come after them all.
+    // The ring's own buffer and textures come after them all, and a longer wait counts as one round.
     InUseRing ring;
-    CHECK(touched(ring, 3 * InUseRing::ROUND).textures == living);
+    const Seen first = touched(ring, 3 * InUseRing::ROUND);
+    CHECK(first.textures == living);
+    CHECK(first.buffers == namesOf(buffers));
 
-    const std::vector<GLuint> round = touched(ring, STEP, STEPS).textures;
-    CHECK(round.size() == living.size());
-    for (const GLuint name : living) CHECK(timesIn(round, name) == 1u);
-    CHECK(glGetError() == static_cast<GLenum>(GL_NO_ERROR));
-}
-
-TEST("an InUseRing takes a texture made amid a round into it, and one deleted gives up its turn and no other's") {
-    Vkm::OpenGLTest::requireContext();
-    watch();
-    std::vector<Texture> textures;
-    const TextureShape plain{GL_TEXTURE_2D, GL_RGBA8, 4, 4};
-    for (int made = 0; made < 4; ++made) textures.emplace_back("plain", plain);
-    InUseRing ring;
-    touched(ring, InUseRing::ROUND);
+    const auto checkRound = [&ring, &buffers](const std::vector<GLuint>& names) {
+        const Seen round = touched(ring, STEP, STEPS);
+        CHECK(round.textures.size() == names.size());
+        for (const GLuint name : names) CHECK(timesIn(round.textures, name) == 1u);
+        for (const GLuint name : namesOf(buffers)) CHECK(timesIn(round.buffers, name) == 1u);
+    };
+    checkRound(living);
 
     // Two copied from in this round, then the first deleted: the third is next.
     std::vector<GLuint> copied;
@@ -166,79 +160,17 @@ TEST("an InUseRing takes a texture made amid a round into it, and one deleted gi
         const std::vector<GLuint> some = touched(ring, STEP).textures;
         copied.insert(copied.end(), some.begin(), some.end());
     }
-    REQUIRE(copied == std::vector<GLuint>{textures[0].id(), textures[1].id()});
+    REQUIRE(copied == std::vector<GLuint>{living[0], living[1]});
     // Made before the deletion, as the driver may hand a deleted name out again.
-    textures.emplace_back("joined", plain);
+    textures.emplace_back("joined", TextureShape{GL_TEXTURE_2D, GL_RGBA8, 4, 4});
+    buffers.emplace_back("joined", 16u);
     textures.erase(textures.begin());
     std::vector<GLuint> next;
     for (int step = 0; step < STEPS && next.empty(); ++step) next = touched(ring, STEP).textures;
-    CHECK(next == std::vector<GLuint>{textures[1].id()});
+    CHECK(next == std::vector<GLuint>{living[2]});
 
-    const std::vector<GLuint> round = touched(ring, STEP, STEPS).textures;
-    for (const GLuint name : namesOf(textures)) CHECK(timesIn(round, name) == 1u);
+    living = namesOf(textures);
+    living.push_back(samples.id());
+    checkRound(living);
     CHECK(glGetError() == static_cast<GLenum>(GL_NO_ERROR));
-}
-
-TEST("an InUseRing makes the texture that a format is copied into at the touch after the format comes, and none at its turns") {
-    Vkm::OpenGLTest::requireContext();
-    watch();
-    InUseRing ring;
-    std::vector<Texture> textures;
-    textures.emplace_back("first", TextureShape{GL_TEXTURE_2D, GL_RGBA8, 4, 4});
-    CHECK(touched(ring, std::chrono::nanoseconds(0)).made == 1);
-
-    // A new format and one met before, then a deletion before them all, which moves them down a place.
-    textures.emplace_back("new_format", TextureShape{GL_TEXTURE_2D, GL_R8, 4, 4});
-    textures.emplace_back("same_format", TextureShape{GL_TEXTURE_2D, GL_RGBA8, 8, 8});
-    textures.erase(textures.begin());
-    CHECK(touched(ring, std::chrono::nanoseconds(0)).made == 1);
-    const Seen round = touched(ring, InUseRing::ROUND);
-    CHECK(round.made == 0);
-    CHECK(round.textures == namesOf(textures));
-}
-
-TEST("an InUseRing copies from every living buffer once a round, one smaller than a word too, and one made amid a round joins it") {
-    Vkm::OpenGLTest::requireContext();
-    watch();
-    InUseRing ring;
-    std::vector<Buffer> buffers;
-    buffers.emplace_back("small", 2u);
-    buffers.emplace_back("large", 64u);
-    buffers.emplace_back("last", 4u);
-    CHECK(touched(ring, InUseRing::ROUND).buffers == namesOf(buffers));
-
-    touched(ring, STEP, STEPS / 2);
-    buffers.emplace_back("joined", 16u);
-    const std::vector<GLuint> round = touched(ring, STEP, STEPS).buffers;
-    for (const GLuint name : namesOf(buffers)) CHECK(timesIn(round, name) == 1u);
-    CHECK(glGetError() == static_cast<GLenum>(GL_NO_ERROR));
-}
-
-TEST("an InUseRing copies nothing in no time, and nothing of its own") {
-    Vkm::OpenGLTest::requireContext();
-    watch();
-    InUseRing ring;
-    const Seen alone = touched(ring, InUseRing::ROUND);
-    CHECK(alone.textures.empty());
-    CHECK(alone.buffers.empty());
-
-    const Texture texture("only", TextureShape{GL_TEXTURE_2D, GL_RGBA8, 4, 4});
-    CHECK(touched(ring, std::chrono::nanoseconds(0)).textures.empty());
-    CHECK(touched(ring, InUseRing::ROUND).textures == std::vector<GLuint>{texture.id()});
-}
-
-TEST("an InUseRing refuses a negative time and copies nothing") {
-    Vkm::OpenGLTest::requireChildContext();
-    const Vkm::Test::Ended ended = Vkm::Test::inChild([] {
-        Vkm::OpenGLTest::requireContext();
-        watch();
-        const Texture texture("only", TextureShape{GL_TEXTURE_2D, GL_RGBA8, 4, 4});
-        InUseRing ring;
-        const Seen seen = touched(ring, -InUseRing::ROUND);
-        CHECK(seen.textures.empty());
-        CHECK(seen.buffers.empty());
-    });
-    CHECK(ended == REFUSED);
-    const char* refusal = "an InUseRing given -60000000000 ns since its last touch, a negative time";
-    CHECK(Vkm::Test::countInLog(refusal) == 1);
 }

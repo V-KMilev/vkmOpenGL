@@ -1,13 +1,22 @@
 #pragma once
 
+#include <vector>
+
 #include "vkm_opengl/core/gl.h"
 
 namespace Vkm::OpenGL {
 
 /**
- * @brief Read GL's error queue until it is empty, log each code once, and stop the program if there was one.
+ * @brief Read GL's error queue until it is empty.
  *
- * Reading also ends at a code that was read before or is no GL error, because with no context current a driver may answer the same code forever.
+ * Reading also ends at a code that was read before, because with no context current a driver may answer the same code forever.
+ *
+ * @return Each code that it held, once.
+ */
+std::vector<GLenum> takeGLErrors();
+
+/**
+ * @brief Empty GL's error queue, log each code once, and stop the program if there was one.
  *
  * @param file     The source file the check stands in.
  * @param line     From __LINE__.

@@ -2,29 +2,29 @@
 
 #include "vkm_opengl/detail/error_handle.h"
 
-#include <cstdint>
+#include <algorithm>
+#include <vector>
 
 #include "vkm_log/assert.h"
 #include "vkm_log/logger.h"
 
 namespace Vkm::OpenGL {
 
-void checkGLError(const char* file, int line, const char* function) {
-    // GL's error codes are consecutive, so each gets a bit.
-    constexpr GLenum CODES = GL_CONTEXT_LOST - GL_INVALID_ENUM + 1;
-    uint32_t said   = 0;
-    bool     failed = false;
+std::vector<GLenum> takeGLErrors() {
+    std::vector<GLenum> taken;
     for (GLenum error = glGetError(); error != GL_NO_ERROR; error = glGetError()) {
-        failed = true;
-        const GLenum code  = error - GL_INVALID_ENUM;
-        const bool   named = code < CODES;
-        if (named && (said & (1u << code)) != 0) break;
-        LOG_FATAL("VKM_OPENGL_CHECK failed at %s:%d in %s: GL error 0x%X", file, line, function, error);
-        if (!named) break;
-        said |= 1u << code;
+        if (std::find(taken.begin(), taken.end(), error) != taken.end()) break;
+        taken.push_back(error);
     }
+    return taken;
+}
 
-    if (failed) Vkm::Log::stopProgram();
+void checkGLError(const char* file, int line, const char* function) {
+    const std::vector<GLenum> errors = takeGLErrors();
+    for (const GLenum error : errors) {
+        LOG_FATAL("VKM_OPENGL_CHECK failed at %s:%d in %s: GL error 0x%X", file, line, function, error);
+    }
+    if (!errors.empty()) Vkm::Log::stopProgram();
 }
 
 } // namespace Vkm::OpenGL

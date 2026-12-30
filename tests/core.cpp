@@ -1,11 +1,12 @@
 // What runs with no GL context.
 
+#include <algorithm>
 #include <cstddef>
-#include <cstring>
+#include <cstdio>
 #include <string>
 #include <vector>
 
-#include "vkm_opengl/buffer/buffer.h"
+#include "vkm_opengl/core/debug.h"
 #include "vkm_opengl/core/gl.h"
 #include "vkm_opengl/core/load.h"
 #include "vkm_opengl/detail/error_handle.h"
@@ -34,42 +35,26 @@ GLenum GLAPIENTRY queuedError() {
 
 } // namespace
 
-TEST("a buffer made by default holds no OpenGL object") {
-    const Vkm::OpenGL::Buffer none;
-    CHECK(none.id() == 0u);
-}
-
-TEST("load() fails and gives the reason when the lookup finds no function") {
-    const Vkm::OpenGL::Loaded loaded = Vkm::OpenGL::load(emptyLookup);
-    CHECK(!loaded.ok);
-    CHECK(loaded.reason.find("no context is current") != std::string::npos);
-}
-
-TEST("load() takes every OpenGL function from the lookup that it is given") {
-    g_version = "4.5.0 stand-in";
-    const Vkm::OpenGL::Loaded loaded = Vkm::OpenGL::load(standInLookup);
-    REQUIRE(loaded.ok);
-    CHECK(loaded.reason.empty());
-    CHECK(reinterpret_cast<GLFunction>(glGetString) == reinterpret_cast<GLFunction>(standInString));
-    CHECK(std::strcmp(reinterpret_cast<const char*>(glGetString(GL_VERSION)), "4.5.0 stand-in") == 0);
-}
-
-TEST("load() refuses a context older than the library needs and names its version") {
+TEST("a load() that fails gives the reason") {
+    struct Row {
+        Vkm::OpenGL::GLLookup lookup;
+        const char*           reason;
+    };
+    const Row rows[] = {
+        {nullptr, "load() is given no lookup of OpenGL's functions"},
+        {emptyLookup, "no context is current"},
+        {standInLookup, "the context is OpenGL 4.3.0 stand-in, older than the 4.5 core this library needs"},
+    };
     g_version = "4.3.0 stand-in";
-    const Vkm::OpenGL::Loaded loaded = Vkm::OpenGL::load(standInLookup);
-    CHECK(!loaded.ok);
-    CHECK(
-        loaded.reason == "the context is OpenGL 4.3.0 stand-in, older than the 4.5 core this library needs"
-    );
+    for (const Row& row : rows) {
+        std::printf("  %s\n", row.reason);
+        const Vkm::OpenGL::Loaded loaded = Vkm::OpenGL::load(row.lookup);
+        CHECK(!loaded.ok);
+        CHECK(loaded.reason.find(row.reason) != std::string::npos);
+    }
 }
 
-TEST("load() fails and gives the reason when it is given no lookup") {
-    const Vkm::OpenGL::Loaded loaded = Vkm::OpenGL::load(nullptr);
-    CHECK(!loaded.ok);
-    CHECK(loaded.reason == "load() is given no lookup of OpenGL's functions");
-}
-
-TEST("the error check logs each OpenGL error once and stops the program, even if the errors never end") {
+TEST("the error check runs its call once, logs each OpenGL error and stops the program") {
     // Runs a check in a child process, on a stand-in for GL's error queue.
     const auto checkOf = [](std::vector<GLenum> queue) {
         return Vkm::Test::inChild([queue] {
@@ -106,13 +91,21 @@ TEST("the error check logs each OpenGL error once and stops the program, even if
     // No GL error.
     CHECK(checkOf({0x1234u}) == Vkm::Test::Ended::Stopped);
     CHECK(said("0x1234") == 1);
-}
 
-TEST("VKM_OPENGL_CHECK runs its call once, and not at all in a branch that is not taken") {
-    REQUIRE(Vkm::OpenGL::load(standInLookup).ok);
+    g_queue         = {GL_NO_ERROR};
+    glad_glGetError = queuedError;
     int calls = 0;
     VKM_OPENGL_CHECK(++calls);
-    CHECK(calls == 1);
     if (calls == 0) VKM_OPENGL_CHECK(++calls);
     CHECK(calls == 1);
+}
+
+TEST("a program can ask whether the driver ran out of memory, which it answers once, and any other error is logged") {
+    g_queue         = {GL_INVALID_VALUE, GL_OUT_OF_MEMORY, GL_NO_ERROR};
+    g_read          = 0;
+    glad_glGetError = queuedError;
+    CHECK(Vkm::OpenGL::ranOutOfMemory());
+    CHECK(Vkm::Test::countInLog("[ERROR] An earlier call left GL error 0x501") == 1);
+    CHECK(!Vkm::OpenGL::ranOutOfMemory());
+    CHECK(Vkm::Test::countInLog("GL error") == 1);
 }

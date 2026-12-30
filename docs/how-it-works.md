@@ -149,3 +149,5 @@ A driver may move memory that the GPU left unused for minutes from video memory 
 ## Debug features
 
 `VKM_OPENGL_CHECKS` asks for an error after every call. On a driver that runs on a thread of its own, each question waits for that thread. A build without the checks can use the driver's debug output instead, after a call to `enableGLDebugLogging()` (`core/debug.h`). That makes nothing wait, but a message may come later than the call that caused it, and a driver may send none to a context that was not made for debugging.
+
+A program that ships uses neither, and can still ask whether the driver has run out of memory: `ranOutOfMemory()` (`core/debug.h`). OpenGL keeps an error until somebody asks, so one question after a world has loaded finds what went wrong on the way.

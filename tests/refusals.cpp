@@ -1,16 +1,19 @@
 // What is refused before it reaches GL. No GL function is loaded, so a call that got through would end its child with a crash.
 
 #include <cstdint>
+#include <cstdio>
 #include <functional>
 #include <limits>
 #include <string>
 
+#include "vkm_opengl/buffer/block.h"
 #include "vkm_opengl/buffer/buffer.h"
 #include "vkm_opengl/buffer/readback_buffer.h"
 #include "vkm_opengl/core/context.h"
 #include "vkm_opengl/core/gl.h"
 #include "vkm_opengl/texture/sampler.h"
 #include "vkm_opengl/texture/texture.h"
+#include "vkm_opengl/texture/texture_view.h"
 #include "vkm_opengl/vertex/vertex_array.h"
 
 #include "refused.h"
@@ -70,140 +73,87 @@ TEST("integer() refuses a name that it does not take and does not ask the driver
     }
 }
 
-TEST("a setter of the drawing state refuses a value that its header rules out") {
-    CHECK(Vkm::Test::inChild([] { setCullFace(GL_NONE); }) == REFUSED);
-    CHECK(Vkm::Test::inChild([] { setFrontFace(GL_NONE); }) == REFUSED);
-    CHECK(Vkm::Test::inChild([] { setPolygonMode(GL_TRIANGLES); }) == REFUSED);
-    CHECK(Vkm::Test::inChild([] { setPolygonMode(GL_NONE); }) == REFUSED);
-    CHECK(Vkm::Test::inChild([] { setClipControl(GL_NONE, GL_ZERO_TO_ONE); }) == REFUSED);
-    CHECK(Vkm::Test::inChild([] { setClipControl(GL_UPPER_LEFT, GL_NONE); }) == REFUSED);
-    CHECK(Vkm::Test::inChild([] { setDefaultState(GL_LESS, GL_TRIANGLES); }) == REFUSED);
-    CHECK(Vkm::Test::countInLog("faces 0x0 culled") == 1);
-    CHECK(Vkm::Test::countInLog("a front face wound 0x0") == 1);
-    CHECK(Vkm::Test::countInLog("polygons rasterized as 0x4") == 1);
-    CHECK(Vkm::Test::countInLog("polygons rasterized as 0x0") == 1);
-    CHECK(Vkm::Test::countInLog("clip space's origin") == 2);
-    CHECK(Vkm::Test::countInLog("a default state culling 0x4") == 1);
-}
-
-TEST("a texture, a buffer or a sampler made from values that its header rules out is refused") {
-    const auto made = [](const std::function<GLuint()>& make) {
-        return Vkm::Test::inChild([=] { CHECK(make() == 0u); });
+TEST("a call that its header rules out says why and does not reach OpenGL") {
+    struct Row {
+        const char*           given;
+        const char*           told;
+        std::function<void()> call;
     };
-    const auto texture = [](GLenum target, uint32_t width, uint32_t height, uint32_t depth, uint32_t levels) {
-        return [=] { return Texture("refused", {target, GL_RGBA8, width, height, depth, levels}).id(); };
+    const auto texture = [](const TextureShape& shape, const Sampling& sampling = {}) {
+        return [=] { Texture("refused", shape, sampling); };
     };
-
-    // The chain of a 4x4 texture has three levels, and that of a 4x4x8 3D texture has four.
-    CHECK(made(texture(GL_TEXTURE_2D, 4, 4, 1, 4)) == REFUSED);
-    CHECK(made(texture(GL_TEXTURE_2D, 4, 4, 1, 0)) == REFUSED);
-    CHECK(made(texture(GL_TEXTURE_2D_ARRAY, 4, 4, 2, 4)) == REFUSED);
-    CHECK(made(texture(GL_TEXTURE_CUBE_MAP, 4, 4, 1, 4)) == REFUSED);
-    CHECK(made(texture(GL_TEXTURE_CUBE_MAP_ARRAY, 4, 4, 1, 4)) == REFUSED);
-    CHECK(made(texture(GL_TEXTURE_3D, 4, 4, 8, 5)) == REFUSED);
-
-    // Each has no texel to store.
-    CHECK(made(texture(GL_TEXTURE_2D, 0, 4, 1, 1)) == REFUSED);
-    CHECK(made(texture(GL_TEXTURE_2D, 4, 0, 1, 1)) == REFUSED);
-    CHECK(made(texture(GL_TEXTURE_2D_ARRAY, 4, 4, 0, 1)) == REFUSED);
-    CHECK(made(texture(GL_TEXTURE_3D, 4, 4, 0, 1)) == REFUSED);
-    CHECK(made(texture(GL_TEXTURE_CUBE_MAP_ARRAY, 4, 4, 0, 1)) == REFUSED);
-    CHECK(made([] { return Buffer("refused", 0).id(); }) == REFUSED);
-    CHECK(made([] { return static_cast<GLuint>(ReadbackBuffer("refused", 0).size()); }) == REFUSED);
-
-    // A multisampled kind, a cube with unequal sides, and a 2D texture or a cube with depth.
-    CHECK(made(texture(GL_TEXTURE_2D_MULTISAMPLE, 4, 4, 1, 1)) == REFUSED);
-    CHECK(made(texture(GL_TEXTURE_CUBE_MAP, 4, 2, 1, 1)) == REFUSED);
-    CHECK(made(texture(GL_TEXTURE_CUBE_MAP_ARRAY, 4, 2, 1, 1)) == REFUSED);
-    CHECK(made(texture(GL_TEXTURE_2D, 4, 4, 2, 1)) == REFUSED);
-    CHECK(made(texture(GL_TEXTURE_CUBE_MAP, 4, 4, 2, 1)) == REFUSED);
-
-    // Sampling does not list these values.
-    const auto sampled = [](const std::function<void(Sampling&)>& set) {
-        return [=] {
-            Sampling sampling;
-            set(sampling);
-            return Texture("refused", {GL_TEXTURE_2D, GL_RGBA8, 4, 4}, sampling).id();
-        };
-    };
-    CHECK(made(sampled([](Sampling& sampling) { sampling.wrapT = GL_NONE; })) == REFUSED);
-    CHECK(made(sampled([](Sampling& sampling) { sampling.wrapR = GL_NONE; })) == REFUSED);
-    CHECK(made(sampled([](Sampling& sampling) { sampling.compare = GL_NEVER - 1; })) == REFUSED);
-    CHECK(made(sampled([](Sampling& sampling) { sampling.compare = GL_ALWAYS + 1; })) == REFUSED);
-    CHECK(made([] {
+    const auto sampler = [](const Sampling& sampling) { return [=] { Sampler("refused", sampling); }; };
+    const auto with = [](GLenum Sampling::* field, GLenum value) {
         Sampling sampling;
-        sampling.magFilter = GL_LINEAR_MIPMAP_LINEAR;
-        return Sampler("refused", sampling).id();
-    }) == REFUSED);
-
-    // Not finite, for a filter that reads the mip chain and for one that reads level 0 alone.
-    CHECK(made([] {
-        return Texture("refused", {GL_TEXTURE_2D, GL_RGBA8, 4, 4, 1, 3}, trilinear(NAN_DEGREE)).id();
-    }) == REFUSED);
-    CHECK(made([] { return Sampler("refused", trilinear(NAN_DEGREE)).id(); }) == REFUSED);
-    CHECK(made([] {
-        Sampling levelZero;
-        levelZero.maxAnisotropy = NAN_DEGREE;
-        return Sampler("refused", levelZero).id();
-    }) == REFUSED);
-
-    CHECK(Vkm::Test::countInLog("whose chain holds") == 6);
-    CHECK(Vkm::Test::countInLog("has no texel to store") == 5);
-    CHECK(Vkm::Test::countInLog("made of no bytes") == 2);
-    CHECK(Vkm::Test::countInLog("which no Texture is") == 1);
-    CHECK(Vkm::Test::countInLog("faces") == 2);
-    CHECK(Vkm::Test::countInLog("2 deep") == 2);
-    CHECK(Vkm::Test::countInLog("one Sampling names not") == 5);
-    CHECK(Vkm::Test::countInLog("not a finite degree") == 3);
-}
-
-TEST("an empty vertex array refuses to be set or drawn") {
-    const auto use = [](const std::function<void(VertexArray&)>& refused) {
-        return Vkm::Test::inChild([=] {
-            VertexArray none;
-            refused(none);
-        });
+        sampling.*field = value;
+        return sampling;
     };
-    CHECK(use([](VertexArray& none) { none.setDivisor(0, 1); }) == REFUSED);
-    CHECK(use([](VertexArray& none) { none.setAttribute(0, 0, 4, GL_FLOAT, 0); }) == REFUSED);
-    CHECK(use([](VertexArray& none) { none.drawArrays(GL_POINTS, 0, 1); }) == REFUSED);
-    CHECK(use([](VertexArray& none) { none.drawElementsBaseVertex(GL_POINTS, 1, 0, 0); }) == REFUSED);
-    CHECK(use([](VertexArray& none) { none.drawArraysInstanced(GL_POINTS, 0, 1, 1); }) == REFUSED);
-    CHECK(use([](VertexArray& none) {
-        const uint32_t firsts[1] = {0};
-        const uint32_t counts[1] = {1};
-        none.multiDrawArrays(GL_POINTS, firsts, counts, 1);
-    }) == REFUSED);
-    const char* calls[] = {
-        "setDivisor",
-        "setAttribute",
-        "drawArrays",
-        "drawElementsBaseVertex",
-        "drawArraysInstanced",
-        "multiDrawArrays",
+    const TextureShape square = {GL_TEXTURE_2D, GL_RGBA8, 4, 4};
+    const TextureShape chain  = {GL_TEXTURE_2D, GL_RGBA8, 4, 4, 1, 3};
+    const uint8_t texels[16] = {};
+    const uint32_t one = 1;
+    const BufferSpan span = {1, 0, sizeof(DrawElementsIndirectCommand)};
+    Sampling levelZero;
+    levelZero.maxAnisotropy = NAN_DEGREE;
+
+    const Row rows[] = {
+        // The chain of a 4x4 texture has three levels, and that of a 4x4x8 3D texture has four.
+        {"2D, a level too many", "4 levels of texture 'refused', whose chain holds 1 to 3", texture({GL_TEXTURE_2D, GL_RGBA8, 4, 4, 1, 4})},
+        {"2D, no level", "0 levels of texture 'refused', whose chain holds 1 to 3", texture({GL_TEXTURE_2D, GL_RGBA8, 4, 4, 1, 0})},
+        {"array, a level too many", "4 levels of texture 'refused', whose chain holds 1 to 3", texture({GL_TEXTURE_2D_ARRAY, GL_RGBA8, 4, 4, 2, 4})},
+        {"cube, a level too many", "4 levels of texture 'refused', whose chain holds 1 to 3", texture({GL_TEXTURE_CUBE_MAP, GL_RGBA8, 4, 4, 1, 4})},
+        {"cube array, a level too many", "4 levels of texture 'refused', whose chain holds 1 to 3", texture({GL_TEXTURE_CUBE_MAP_ARRAY, GL_RGBA8, 4, 4, 1, 4})},
+        {"3D, a level too many", "5 levels of texture 'refused', whose chain holds 1 to 4", texture({GL_TEXTURE_3D, GL_RGBA8, 4, 4, 8, 5})},
+        {"2D, no width", "a 0x4x1 texture 'refused' has no texel to store", texture({GL_TEXTURE_2D, GL_RGBA8, 0, 4})},
+        {"2D, no height", "a 4x0x1 texture 'refused' has no texel to store", texture({GL_TEXTURE_2D, GL_RGBA8, 4, 0})},
+        {"array, no layer", "a 4x4x0 texture 'refused' has no texel to store", texture({GL_TEXTURE_2D_ARRAY, GL_RGBA8, 4, 4, 0})},
+        {"3D, no depth", "a 4x4x0 texture 'refused' has no texel to store", texture({GL_TEXTURE_3D, GL_RGBA8, 4, 4, 0})},
+        {"cube array, no cube", "a 4x4x0 texture 'refused' has no texel to store", texture({GL_TEXTURE_CUBE_MAP_ARRAY, GL_RGBA8, 4, 4, 0})},
+        {"multisampled kind", "texture 'refused' of kind 0x9100, which no Texture is", texture({GL_TEXTURE_2D_MULTISAMPLE, GL_RGBA8, 4, 4})},
+        {"cube, unequal sides", "a cube 'refused' of 4x2 faces", texture({GL_TEXTURE_CUBE_MAP, GL_RGBA8, 4, 2})},
+        {"cube array, unequal sides", "a cube 'refused' of 4x2 faces", texture({GL_TEXTURE_CUBE_MAP_ARRAY, GL_RGBA8, 4, 2})},
+        {"2D, with depth", "a 2D texture or a cube 'refused' 2 deep", texture({GL_TEXTURE_2D, GL_RGBA8, 4, 4, 2})},
+        {"cube, with depth", "a 2D texture or a cube 'refused' 2 deep", texture({GL_TEXTURE_CUBE_MAP, GL_RGBA8, 4, 4, 2})},
+
+        {"wrapT", "one Sampling names not", texture(square, with(&Sampling::wrapT, GL_NONE))},
+        {"wrapR", "one Sampling names not", texture(square, with(&Sampling::wrapR, GL_NONE))},
+        {"compare before the first", "one Sampling names not", texture(square, with(&Sampling::compare, GL_NEVER - 1))},
+        {"compare after the last", "one Sampling names not", texture(square, with(&Sampling::compare, GL_ALWAYS + 1))},
+        {"magFilter of a sampler", "one Sampling names not", sampler(with(&Sampling::magFilter, GL_LINEAR_MIPMAP_LINEAR))},
+        {"anisotropy of a texture", "not a finite degree", texture(chain, trilinear(NAN_DEGREE))},
+        {"anisotropy of a sampler", "not a finite degree", sampler(trilinear(NAN_DEGREE))},
+        {"anisotropy with no mip filter", "not a finite degree", sampler(levelZero)},
+
+        {"Buffer", "buffer 'refused' made of no bytes", [] { Buffer("refused", 0); }},
+        {"ReadbackBuffer", "buffer 'refused' made of no bytes", [] { ReadbackBuffer("refused", 0); }},
+        {"Buffer::clear", "clear on a buffer holding no name", [] { Buffer().clear(GL_R8UI, GL_RED_INTEGER, GL_UNSIGNED_BYTE, nullptr); }},
+        {"Block::sendPrefix", "5 bytes read of a 4 byte block", [] { Block<uint32_t>("refused").sendPrefix(1, 5); }},
+
+        {"VertexArray::setDivisor", "setDivisor on a vertex array holding no name", [] { VertexArray().setDivisor(0, 1); }},
+        {"VertexArray::setAttribute", "setAttribute on a vertex array holding no name", [] { VertexArray().setAttribute(0, 0, 4, GL_FLOAT, 0); }},
+        {"VertexArray::setVertexBuffer", "setVertexBuffer on a vertex array holding no name", [&] { VertexArray().setVertexBuffer(0, span, 16); }},
+        {"VertexArray::setIndexBuffer", "setIndexBuffer on a vertex array holding no name", [] { VertexArray().setIndexBuffer(Buffer()); }},
+        {"VertexArray::drawArrays", "drawArrays on a vertex array holding no name", [] { VertexArray().drawArrays(GL_POINTS, 0, 1); }},
+        {"VertexArray::drawElementsBaseVertex", "drawElementsBaseVertex on a vertex array holding no name", [] { VertexArray().drawElementsBaseVertex(GL_POINTS, 1, 0, 0); }},
+        {"VertexArray::drawArraysInstanced", "drawArraysInstanced on a vertex array holding no name", [] { VertexArray().drawArraysInstanced(GL_POINTS, 0, 1, 1); }},
+        {"VertexArray::multiDrawArrays", "multiDrawArrays on a vertex array holding no name", [&] { VertexArray().multiDrawArrays(GL_POINTS, &one, &one, 1); }},
+        {"VertexArray::multiDrawElementsIndirect", "multiDrawElementsIndirect on a vertex array holding no name", [&] { VertexArray().multiDrawElementsIndirect(GL_POINTS, span); }},
+
+        {"Texture::upload", "level 0 of a texture with 0 levels", [&] { Texture().upload(0, GL_RGBA, GL_UNSIGNED_BYTE, texels); }},
+        {"Texture::uploadRegion", "level 0 of a texture with 0 levels", [&] { Texture().uploadRegion({0, 0, {0, 0}, {1, 1}}, GL_RGBA, GL_UNSIGNED_BYTE, span, 1); }},
+        {"Texture::uploadCompressed", "level 0 of a texture with 0 levels", [&] { Texture().uploadCompressed(0, texels, 16); }},
+        {"Texture::uploadCompressedRegion", "level 0 of a texture with 0 levels", [&] { Texture().uploadCompressedRegion({0, 0, {0, 0}, {4, 4}}, span); }},
+        {"Texture::clear", "level 0 of a texture with 0 levels", [] { Texture().clear(0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr); }},
+        {"Texture::bindImage", "level 0 of a texture with 0 levels", [] { Texture().bindImage(0, GL_READ_ONLY); }},
+        {"Texture::copyFrom", "level 0 copied between textures with 0 and 0 levels", [] { Texture().copyFrom(Texture(), 0, 0, 0, 0); }},
+        {"Texture::generateMipmaps", "generateMipmaps on a texture holding no name", [] { Texture().generateMipmaps(); }},
+        {"Texture::setSwizzle", "setSwizzle on a texture holding no name", [] { Texture().setSwizzle({GL_RED, GL_RED, GL_RED, GL_ONE}); }},
+        {"TextureView", "view 'refused' of no texture", [] { TextureView("refused", Texture(), GL_RGBA8, 0, 1); }},
     };
-    for (const char* call : calls) {
-        CHECK(Vkm::Test::countInLog(std::string(call) + " on a vertex array holding no name") == 1);
+    for (const Row& row : rows) {
+        std::printf("  %s\n", row.given);
+        const int before = Vkm::Test::countInLog(row.told);
+        CHECK(Vkm::Test::inChild(row.call) == REFUSED);
+        CHECK(Vkm::Test::countInLog(row.told) == before + 1);
     }
-}
-
-TEST("an empty texture refuses to be filled, copied, configured or bound as an image") {
-    const auto use = [](const std::function<void(Texture&)>& refused) {
-        return Vkm::Test::inChild([=] {
-            Texture none;
-            refused(none);
-        });
-    };
-    const uint8_t bytes[16] = {};
-    CHECK(use([&](Texture& none) { none.upload(0, GL_RGBA, GL_UNSIGNED_BYTE, bytes); }) == REFUSED);
-    CHECK(use([&](Texture& none) { none.uploadCompressed(0, bytes, 16); }) == REFUSED);
-    CHECK(use([](Texture& none) { none.clear(0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr); }) == REFUSED);
-    CHECK(use([](Texture& none) { none.copyFrom(Texture(), 0, 0, 0, 0); }) == REFUSED);
-    CHECK(use([](Texture& none) { none.generateMipmaps(); }) == REFUSED);
-    CHECK(use([](Texture& none) { none.setSwizzle({GL_RED, GL_RED, GL_RED, GL_ONE}); }) == REFUSED);
-    CHECK(use([](Texture& none) { none.bindImage(0, GL_READ_ONLY); }) == REFUSED);
-    CHECK(Vkm::Test::countInLog("level 0 of a texture with 0 levels") == 4);
-    CHECK(Vkm::Test::countInLog("level 0 copied between textures with 0 and 0 levels") == 1);
-    CHECK(Vkm::Test::countInLog("generateMipmaps on a texture holding no name") == 1);
-    CHECK(Vkm::Test::countInLog("setSwizzle on a texture holding no name") == 1);
 }

@@ -2,6 +2,10 @@
 
 Notable changes to vkmOpenGL, newest first. Each release is tagged `vX.Y.Z`.
 
+## 2.1.0
+
+- **Whether the graphics card is full.** `ranOutOfMemory` says whether the driver has run out of memory since you last asked. A program that ships asks OpenGL for no errors, so a full card left things missing or black without a word. Ask it once a world has loaded, not in every frame.
+
 ## 2.0.0
 
 vkmGL is now vkmOpenGL. It is smaller, it loads OpenGL itself, it skips the calls that would change nothing, and it refuses a wrong call with a reason. Nearly every name changed, so a program that used 1.1.1 has work to do, and this list goes through it in the order of a program. Versions 1.1.2 to 1.1.5 were never released, and this one holds them. The [README](README.md) has a first draw, and [how it works](docs/how-it-works.md) explains the reasons.
